@@ -236,6 +236,64 @@ class App:
             foreground="#777777", wraplength=660, justify="left",
         ).pack(anchor="w", pady=(6, 0))
 
+        adv = ttk.LabelFrame(main, text="高级设置（一般无需修改）", padding=10)
+        adv.pack(fill="x", pady=(8, 0))
+        self.adv_open_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            adv, text="展开高级设置（门户地址 / 自定义 cURL 请求）",
+            variable=self.adv_open_var, command=self._toggle_adv,
+        ).pack(anchor="w")
+        self.adv_body = ttk.Frame(adv)
+        self.adv_body.columnconfigure(1, weight=1)
+
+        ttk.Label(self.adv_body, text="登录模式：").grid(row=0, column=0, sticky="w", pady=(8, 0))
+        self.mode_var = tk.StringVar(value="auto")
+        mf = ttk.Frame(self.adv_body)
+        mf.grid(row=0, column=1, sticky="w", pady=(8, 0))
+        ttk.Radiobutton(
+            mf, text="自动识别门户（默认）", value="auto", variable=self.mode_var,
+            command=self._toggle_custom,
+        ).pack(side="left")
+        ttk.Radiobutton(
+            mf, text="自定义请求（cURL）", value="custom", variable=self.mode_var,
+            command=self._toggle_custom,
+        ).pack(side="left", padx=(16, 0))
+
+        self.mode_container = ttk.Frame(self.adv_body)
+        self.mode_container.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+
+        self.auto_frame = ttk.Frame(self.mode_container)
+        self.auto_frame.columnconfigure(1, weight=1)
+        ttk.Label(self.auto_frame, text="门户地址（可选）：").grid(row=0, column=0, sticky="w")
+        self.portal_var = tk.StringVar()
+        ttk.Entry(self.auto_frame, textvariable=self.portal_var).grid(row=0, column=1, sticky="ew")
+        ttk.Label(
+            self.auto_frame,
+            text="留空即自动探测；若自动探测失败，可把浏览器地址栏看到的认证页网址粘贴到这里。",
+            foreground="#777777",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        self.custom_frame = ttk.Frame(self.mode_container)
+        hint = (
+            "使用方法：先在浏览器里手动登录校园网一次 → 按 F12 打开开发者工具 → “网络(Network)” → "
+            "勾选“保留日志” → 等掉线后重新登录 → 找到提交账号密码的那条请求 → 右键 → 复制 → "
+            "“复制为 cURL (bash)” → 粘贴到下面。\n"
+            "请把请求中的真实账号、密码分别替换为 {username} 和 {password}（也可点下方按钮自动替换）。"
+        )
+        ttk.Label(
+            self.custom_frame, text=hint, foreground="#555555", wraplength=620, justify="left",
+        ).pack(anchor="w")
+        txt_wrap = ttk.Frame(self.custom_frame)
+        txt_wrap.pack(fill="x", pady=(6, 0))
+        self.curl_text = tk.Text(txt_wrap, height=7, wrap="char", font=("Consolas", 9))
+        sb = ttk.Scrollbar(txt_wrap, orient="vertical", command=self.curl_text.yview)
+        self.curl_text.configure(yscrollcommand=sb.set)
+        self.curl_text.pack(side="left", fill="x", expand=True)
+        sb.pack(side="right", fill="y")
+        ttk.Button(
+            self.custom_frame, text="把账号密码自动替换为占位符", command=self._to_placeholders,
+        ).pack(anchor="w", pady=(6, 0))
+
         trig = ttk.LabelFrame(main, text="触发方式", padding=10)
         trig.pack(fill="x", pady=(10, 0))
         self.auto_start_var = tk.BooleanVar()
@@ -275,6 +333,9 @@ class App:
     def _load_into_ui(self):
         cfg = self.cfg
         self.service_var.set((cfg.get("service") or "").strip())
+        self.mode_var.set(cfg.get("mode", "auto") or "auto")
+        self.portal_var.set(cfg.get("portal_url", ""))
+        self.curl_text.insert("1.0", cfg.get("custom_curl", ""))
         self.auto_start_var.set(bool(cfg.get("auto_on_start", True)))
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
         self.interval_var.set(str(cfg.get("interval_min", 10)))
@@ -283,9 +344,52 @@ class App:
         self.password = security.unprotect(cfg.get("password_enc", ""))
         self.pwd_var.set(self.password)
         self._refresh_account_list(select=cfg.get("active_account", ""))
+        self.adv_open_var.set(self.mode_var.get() == "custom")
+        self._toggle_adv()
 
     def _toggle_show_pwd(self):
         self.pwd_entry.configure(show="" if self.show_pwd_var.get() else "●")
+
+    def _toggle_adv(self):
+        if self.adv_open_var.get():
+            self.adv_body.pack(fill="x")
+            self._toggle_custom()
+        else:
+            self.adv_body.pack_forget()
+
+    def _toggle_custom(self):
+        self.auto_frame.pack_forget()
+        self.custom_frame.pack_forget()
+        if self.mode_var.get() == "custom":
+            self.custom_frame.pack(fill="x")
+        else:
+            self.auto_frame.pack(fill="x")
+
+    def _to_placeholders(self):
+        text = self.curl_text.get("1.0", "end").strip()
+        if not text:
+            messagebox.showinfo("提示", "请先粘贴 cURL 内容")
+            return
+        user = self.user_var.get().strip()
+        pwd = self.pwd_var.get()
+        new = text
+        for value, token in (
+            (pwd, "{password}"),
+            (urllib.parse.quote_plus(pwd), "{password_enc}") if pwd else ("", ""),
+            (urllib.parse.quote_plus(pwd).replace("+", "%20"), "{password_enc}") if pwd else ("", ""),
+        ):
+            if value:
+                new = _replace_outside_placeholders(new, value, token)
+        for value, token in (
+            (user, "{username}"),
+            (urllib.parse.quote_plus(user), "{username_enc}") if user else ("", ""),
+            (urllib.parse.quote_plus(user).replace("+", "%20"), "{username_enc}") if user else ("", ""),
+        ):
+            if value:
+                new = _replace_outside_placeholders(new, value, token)
+        self.curl_text.delete("1.0", "end")
+        self.curl_text.insert("1.0", new)
+        self._append_log("已尝试把 cURL 中的账号密码替换为占位符，请检查文本确认无误后保存。")
 
     # ---------- 密码本 ----------
     def _accounts(self):
@@ -483,9 +587,9 @@ class App:
         return {
             "username": self.user_var.get().strip(),
             "password": self.pwd_var.get(),
-            "mode": "auto",
-            "portal_url": "",
-            "custom_curl": "",
+            "mode": self.mode_var.get(),
+            "portal_url": self.portal_var.get().strip(),
+            "custom_curl": self.curl_text.get("1.0", "end").strip(),
             "service": self.service_var.get(),
             "last_service": self.cfg.get("last_service", ""),
             "last_portal": self.cfg.get("last_portal", ""),
@@ -553,6 +657,19 @@ class App:
         cfg = self.cfg
         user = self.user_var.get().strip()
         pwd = self.pwd_var.get()
+        mode = self.mode_var.get()
+        curl = self.curl_text.get("1.0", "end").strip()
+        if mode == "custom":
+            if not curl:
+                self._append_log("自定义请求模式下请先粘贴 cURL 内容")
+                messagebox.showwarning("提示", "自定义请求模式下请先粘贴 cURL 内容")
+                return
+            try:
+                portal.parse_curl(curl)
+            except Exception as exc:
+                self._append_log("cURL 解析失败：%s" % exc)
+                messagebox.showerror("cURL 解析失败", str(exc))
+                return
         try:
             interval = int(str(self.interval_var.get()).strip())
             interval = min(1440, max(1, interval))
@@ -591,7 +708,9 @@ class App:
         elif user or pwd:
             self._append_log("账号或密码有一项为空，本次未更新密码本")
 
-        cfg["mode"] = "auto"
+        cfg["mode"] = self.mode_var.get()
+        cfg["portal_url"] = self.portal_var.get().strip()
+        cfg["custom_curl"] = self.curl_text.get("1.0", "end").strip()
         cfg["service"] = self.service_var.get()
         cfg["auto_on_start"] = bool(self.auto_start_var.get())
         cfg["periodic_enabled"] = bool(self.periodic_var.get())
