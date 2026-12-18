@@ -12,7 +12,7 @@ Windows 本地常驻小工具：程序启动（或开机）后自动检测网络
 
 | 文件 | 说明 |
 | --- | --- |
-| `CampusNetAutoLogin-v1.1.0-win64.zip` | **推荐**：免安装压缩包，解压后双击 `CampusNetAutoLogin.exe` 即可运行（内含使用说明） |
+| `CampusNetAutoLogin-v1.2.0-win64.zip` | **推荐**：免安装压缩包，解压后双击 `CampusNetAutoLogin.exe` 即可运行（内含使用说明） |
 | `CampusNetAutoLogin.exe` | 单文件 exe，下载后直接双击运行 |
 
 - 免安装版已内置 Python 运行时，无需安装 Python 或任何依赖
