@@ -41,6 +41,7 @@ DEFAULTS = {
     "auto_exit_minutes": 1,
     "autostart": False,
     "last_portal": "",
+    "onboarding_done": False,
 }
 
 SERVICE_OPTIONS = [
@@ -62,6 +63,9 @@ def load_config():
             for k in DEFAULTS:
                 if k in data:
                     cfg[k] = data[k]
+            if "onboarding_done" not in data:
+                # 旧版本配置文件：已有用户不再弹出首次引导
+                cfg["onboarding_done"] = True
     except Exception:
         pass
     accounts = []
@@ -149,6 +153,7 @@ class App:
         self._hidden_logged = False
         self._detecting = False
         self._auto_exit_job = None
+        self._onboarding_win = None
 
         root.title("南通职业大学校园网自动登录")
         scale = 1.0
@@ -156,6 +161,7 @@ class App:
             scale = max(1.0, min(3.0, root.winfo_fpixels("1i") / 96.0))
         except Exception:
             pass
+        self._scale = scale
         sw = max(1, root.winfo_screenwidth())
         sh = max(1, root.winfo_screenheight())
         want_w, want_h = int(720 * scale), int(840 * scale)
@@ -176,6 +182,7 @@ class App:
         self._start_tray()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(120, self._pump)
+        root.after(300, self._maybe_show_onboarding)
         root.after(600, self._on_startup)
         root.after(1000, self._tick)
         self._append_log("程序已就绪。仅适用于南通职业大学校园网（nap.ntvu.edu.cn）；账号密码仅保存在本机（经 Windows 加密存储）。")
@@ -232,6 +239,8 @@ class App:
         self.login_btn.pack(side="left")
         self.logout_btn = ttk.Button(btns, text="退出登录", command=self._logout_clicked)
         self.logout_btn.pack(side="left", padx=(8, 0))
+        self.guide_btn = ttk.Button(btns, text="重新进入引导", command=self._open_onboarding)
+        self.guide_btn.pack(side="left", padx=(8, 0))
 
         acc = ttk.LabelFrame(content, text="账号设置（密码本）", padding=8)
         acc.pack(fill="x", pady=(6, 0))
@@ -480,6 +489,327 @@ class App:
             self.custom_frame.pack(fill="x")
         else:
             self.auto_frame.pack(fill="x")
+
+    # ---------- 使用引导 ----------
+    def _maybe_show_onboarding(self):
+        if not self.cfg.get("onboarding_done", False):
+            self._open_onboarding()
+
+    def _open_onboarding(self):
+        if self._onboarding_win is not None:
+            try:
+                if self._onboarding_win.winfo_exists():
+                    self._onboarding_win.deiconify()
+                    self._onboarding_win.lift()
+                    self._onboarding_win.focus_force()
+                    return
+            except Exception:
+                pass
+            self._onboarding_win = None
+
+        scale = max(1.0, min(3.0, getattr(self, "_scale", 1.0)))
+        sw = max(1, self.root.winfo_screenwidth())
+        sh = max(1, self.root.winfo_screenheight())
+        want_w, want_h = int(640 * scale), int(560 * scale)
+        win_w = min(want_w, max(int(360 * scale), sw - int(60 * scale)), sw)
+        win_h = min(want_h, max(int(320 * scale), sh - int(100 * scale)), sh)
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 3)
+
+        win = tk.Toplevel(self.root)
+        self._onboarding_win = win
+        win.title("使用引导 - 南通职业大学校园网自动登录")
+        win.geometry("%dx%d+%d+%d" % (win_w, win_h, pos_x, pos_y))
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", self._skip_onboarding)
+        self._ob_step = 0
+        self._ob_wrap_labels = []
+        self._ob_wrap_w = max(240, win_w - 48)
+
+        self.ob_user_var = tk.StringVar(value=self.user_var.get().strip())
+        self.ob_pwd_var = tk.StringVar(value=self.pwd_var.get())
+        self.ob_show_pwd_var = tk.BooleanVar(value=False)
+        current_service = (self.service_var.get() or "").strip()
+        self.ob_service_var = tk.StringVar(
+            value=next(
+                (name for name, code in SERVICE_OPTIONS if code == current_service),
+                SERVICE_OPTIONS[0][0],
+            )
+        )
+        self.ob_auto_exit_var = tk.BooleanVar(value=bool(self.auto_exit_var.get()))
+        self.ob_minutes_var = tk.StringVar(value=str(self._get_auto_exit_minutes()))
+        self.ob_login_now_var = tk.BooleanVar(value=True)
+
+        def ob_label(parent, text, **kw):
+            lbl = ttk.Label(parent, text=text, wraplength=self._ob_wrap_w, justify="left", **kw)
+            self._ob_wrap_labels.append(lbl)
+            return lbl
+
+        outer = ttk.Frame(win, padding=(18, 16, 18, 12))
+        outer.pack(fill="both", expand=True)
+        outer.columnconfigure(0, weight=1)
+        outer.rowconfigure(0, weight=1)
+
+        self._ob_pages_holder = ttk.Frame(outer)
+        self._ob_pages_holder.grid(row=0, column=0, sticky="nsew")
+        footer = ttk.Frame(outer)
+        footer.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        p0 = ttk.Frame(self._ob_pages_holder)
+        tk.Label(
+            p0, text="欢迎使用校园网自动登录",
+            font=("Microsoft YaHei UI", 14, "bold"), anchor="w",
+        ).pack(anchor="w")
+        ob_label(
+            p0,
+            "本程序会在启动后自动检测网络：已在线则跳过；未登录时自动用你的学号和密码完成南通职业大学校园网认证。",
+            foreground="#333333",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+        ob_label(
+            p0,
+            "接下来只需两步：\n  1. 填写学号与密码（加密保存在本机）\n  2. 设置登录成功后是否自动退出程序",
+            foreground="#333333",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+        ob_label(
+            p0,
+            "说明：\n· 仅适用于南通职业大学校园网（nap.ntvu.edu.cn），其他学校未测试\n"
+            "· 账号密码使用 Windows 加密后保存在本机 config.json，不会上传到任何服务器\n"
+            "· 登录方式默认“自动识别”，一般无需修改\n"
+            "· 可随时点击左下角“跳过引导”，之后也能在主界面点“重新进入引导”",
+            foreground="#666666",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+
+        p1 = ttk.Frame(self._ob_pages_holder)
+        tk.Label(
+            p1, text="第 1 步 / 共 2 步：填写账号密码",
+            font=("Microsoft YaHei UI", 14, "bold"), anchor="w",
+        ).pack(anchor="w")
+        ob_label(
+            p1,
+            "请输入学号和校园网密码，完成后会使用 Windows 加密保存在本机。",
+            foreground="#333333",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+        form = ttk.Frame(p1)
+        form.pack(fill="x", pady=(12, 0))
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="学号：").grid(row=0, column=0, sticky="w")
+        self.ob_user_entry = ttk.Entry(form, textvariable=self.ob_user_var)
+        self.ob_user_entry.grid(row=0, column=1, columnspan=2, sticky="ew")
+        ttk.Label(form, text="密码：").grid(row=1, column=0, sticky="w", pady=(10, 0))
+        self.ob_pwd_entry = ttk.Entry(form, textvariable=self.ob_pwd_var, show="●")
+        self.ob_pwd_entry.grid(row=1, column=1, sticky="ew", pady=(10, 0))
+        ttk.Checkbutton(
+            form, text="显示密码", variable=self.ob_show_pwd_var, command=self._ob_toggle_show_pwd,
+        ).grid(row=1, column=2, sticky="w", padx=(8, 0), pady=(10, 0))
+        ttk.Label(form, text="登录方式：").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ttk.Combobox(
+            form, textvariable=self.ob_service_var, state="readonly",
+            values=[name for name, _code in SERVICE_OPTIONS],
+        ).grid(row=2, column=1, columnspan=2, sticky="ew", pady=(10, 0))
+        ob_label(
+            p1,
+            "登录方式一般保持“自动识别（推荐）”即可；自动识别失败时再改选对应运营商。\n"
+            "如果暂时不想填写，可以点击左下角“跳过引导”。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+
+        p2 = ttk.Frame(self._ob_pages_holder)
+        tk.Label(
+            p2, text="第 2 步 / 共 2 步：登录后自动退出",
+            font=("Microsoft YaHei UI", 14, "bold"), anchor="w",
+        ).pack(anchor="w")
+        ob_label(
+            p2,
+            "登录成功后，程序可以在一段时间后自动退出（包括右下角托盘图标），避免一直常驻后台。",
+            foreground="#333333",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+        exit_box = ttk.Frame(p2)
+        exit_box.pack(fill="x", pady=(10, 0))
+        ttk.Radiobutton(
+            exit_box, text="开启：登录成功后自动退出程序",
+            variable=self.ob_auto_exit_var, value=True,
+            command=self._ob_update_auto_exit_state,
+        ).pack(anchor="w")
+        row = ttk.Frame(exit_box)
+        row.pack(anchor="w", fill="x", pady=(6, 0))
+        ttk.Label(row, text="      登录成功后").pack(side="left")
+        self.ob_minutes_spin = ttk.Spinbox(
+            row, from_=1, to=1440, width=5, textvariable=self.ob_minutes_var,
+        )
+        self.ob_minutes_spin.pack(side="left", padx=4)
+        ttk.Label(row, text="分钟后自动退出（1~1440 分钟）").pack(side="left")
+        ttk.Radiobutton(
+            exit_box, text="关闭：不自动退出，程序继续常驻系统托盘",
+            variable=self.ob_auto_exit_var, value=False,
+            command=self._ob_update_auto_exit_state,
+        ).pack(anchor="w", pady=(8, 0))
+        ob_label(
+            p2,
+            "提示：完成引导后，仍可在主界面“触发方式”区域随时修改这项设置。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(10, 0))
+        ttk.Separator(p2, orient="horizontal").pack(fill="x", pady=(12, 0))
+        ttk.Checkbutton(
+            p2, text="点击“完成”后立即尝试登录校园网",
+            variable=self.ob_login_now_var,
+        ).pack(anchor="w", pady=(10, 0))
+
+        ttk.Button(footer, text="跳过引导", command=self._skip_onboarding).pack(side="left")
+        self._ob_next_btn = ttk.Button(footer, text="下一步 →", command=self._onboarding_next)
+        self._ob_next_btn.pack(side="right")
+        self._ob_back_btn = ttk.Button(footer, text="← 上一步", command=self._onboarding_back)
+        self._ob_back_btn.pack(side="right", padx=(0, 6))
+
+        self._ob_pages = [p0, p1, p2]
+        self._show_onboarding_step(0)
+        win.bind("<Escape>", lambda _e: self._skip_onboarding())
+        win.bind("<Return>", lambda _e: self._onboarding_next())
+        try:
+            win.update_idletasks()
+            win.deiconify()
+            win.lift()
+            win.grab_set()
+        except Exception:
+            pass
+
+    def _show_onboarding_step(self, step):
+        for page in self._ob_pages:
+            page.pack_forget()
+        last = len(self._ob_pages) - 1
+        self._ob_step = max(0, min(last, step))
+        self._ob_pages[self._ob_step].pack(fill="both", expand=True)
+        self._ob_back_btn.configure(state="disabled" if self._ob_step == 0 else "normal")
+        self._ob_next_btn.configure(text="完成" if self._ob_step == last else "下一步 →")
+        self._ob_update_auto_exit_state()
+        if self._ob_step == 1:
+            try:
+                self.ob_user_entry.focus_set()
+            except Exception:
+                pass
+
+    def _ob_toggle_show_pwd(self):
+        self.ob_pwd_entry.configure(show="" if self.ob_show_pwd_var.get() else "●")
+
+    def _ob_update_auto_exit_state(self):
+        try:
+            state = "normal" if self.ob_auto_exit_var.get() else "disabled"
+            self.ob_minutes_spin.configure(state=state)
+        except Exception:
+            pass
+
+    def _onboarding_next(self):
+        if self._onboarding_win is None:
+            return
+        step = self._ob_step
+        if step == 1:
+            user = self.ob_user_var.get().strip()
+            pwd = self.ob_pwd_var.get()
+            if not user or not pwd:
+                messagebox.showwarning(
+                    "提示", "请填写学号和密码；如果暂时不想配置，可以点击“跳过引导”。",
+                    parent=self._onboarding_win,
+                )
+                return
+            self.ob_user_var.set(user)
+        if step >= len(self._ob_pages) - 1:
+            self._finish_onboarding()
+            return
+        self._show_onboarding_step(step + 1)
+
+    def _onboarding_back(self):
+        if self._onboarding_win is None:
+            return
+        if self._ob_step > 0:
+            self._show_onboarding_step(self._ob_step - 1)
+
+    def _close_onboarding(self):
+        win = self._onboarding_win
+        self._onboarding_win = None
+        if win is not None:
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+    def _skip_onboarding(self):
+        if self._onboarding_win is None:
+            return
+        first_run = not bool(self.cfg.get("onboarding_done", False))
+        self.cfg["onboarding_done"] = True
+        save_config(self.cfg)
+        self._close_onboarding()
+        if first_run:
+            self._append_log("已跳过首次使用引导，之后可随时点击“重新进入引导”再次打开。")
+        else:
+            self._append_log("已跳过使用引导，未修改任何设置。")
+
+    def _finish_onboarding(self):
+        user = self.ob_user_var.get().strip()
+        pwd = self.ob_pwd_var.get()
+        if not user or not pwd:
+            messagebox.showwarning(
+                "提示", "请填写学号和密码；如果暂时不想配置，可以点击“跳过引导”。",
+                parent=self._onboarding_win,
+            )
+            self._show_onboarding_step(1)
+            return
+        enc = security.protect(pwd)
+        if not enc:
+            messagebox.showerror("错误", "密码加密保存失败，无法保存账号。", parent=self._onboarding_win)
+            return
+        try:
+            minutes = int(str(self.ob_minutes_var.get()).strip())
+        except Exception:
+            minutes = 1
+        minutes = min(1440, max(1, minutes))
+        self.ob_minutes_var.set(str(minutes))
+        auto_exit = bool(self.ob_auto_exit_var.get())
+        service_name = (self.ob_service_var.get() or "").strip()
+        service_code = next((code for name, code in SERVICE_OPTIONS if name == service_name), "")
+
+        cfg = self.cfg
+        accounts = [dict(a) for a in self._accounts()]
+        rec = next((a for a in accounts if a.get("username") == user), None)
+        if rec is None:
+            accounts.append({"username": user, "password_enc": enc})
+        else:
+            rec["password_enc"] = enc
+        cfg["accounts"] = accounts
+        cfg["active_account"] = user
+        cfg["username"] = user
+        cfg["password_enc"] = enc
+        cfg["service"] = service_code
+        cfg["auto_exit_enabled"] = auto_exit
+        cfg["auto_exit_minutes"] = minutes
+        cfg["onboarding_done"] = True
+        save_config(cfg)
+
+        self.user_var.set(user)
+        self.pwd_var.set(pwd)
+        self.password = pwd
+        self.service_var.set(service_code)
+        self.auto_exit_var.set(auto_exit)
+        self.auto_exit_min_var.set(str(minutes))
+        self._update_auto_exit_btn_text()
+        self._refresh_account_list(select=user)
+        login_now = bool(self.ob_login_now_var.get())
+        self._close_onboarding()
+        self._append_log(
+            "引导完成：账号 %s 已加密保存；登录后自动退出：%s"
+            % (user, ("已开启（%d 分钟）" % minutes) if auto_exit else "已关闭")
+        )
+        if not auto_exit:
+            if self._cancel_auto_exit():
+                self._append_log("已取消原定的自动退出计划")
+        elif self._auto_exit_job is not None:
+            self._schedule_auto_exit()
+        if login_now:
+            self._start_login(interactive=False)
 
     def _to_placeholders(self):
         text = self.curl_text.get("1.0", "end").strip()
@@ -856,6 +1186,9 @@ class App:
         self._quit()
 
     def _on_startup(self):
+        if not self.cfg.get("onboarding_done", False):
+            self._append_log("首次启动：请完成使用引导，或点击“跳过引导”。")
+            return
         if not self.auto_start_var.get():
             self._append_log("程序已启动。点击“检测网络”或“立即登录”开始。")
             return
