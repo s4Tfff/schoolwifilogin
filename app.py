@@ -26,12 +26,23 @@ DEFAULTS = {
     "mode": "auto",
     "portal_url": "",
     "custom_curl": "",
+    "service": "",
+    "last_service": "",
     "auto_on_start": True,
     "periodic_enabled": False,
     "interval_min": 10,
     "autostart": False,
     "last_portal": "",
 }
+
+SERVICE_OPTIONS = [
+    ("自动识别（推荐）", ""),
+    ("校园网", "PUBLIC"),
+    ("中国电信", "CTCC"),
+    ("中国联通", "CUCC"),
+    ("中国移动", "CMCC"),
+]
+SERVICE_NAMES = {code: name for name, code in SERVICE_OPTIONS}
 
 
 def load_config():
@@ -166,7 +177,7 @@ class App:
             command=self._toggle_custom,
         ).pack(side="left")
         ttk.Radiobutton(
-            mf, text="自定义请求（cURL）", value="custom", variable=self.mode_var,
+            mf, text="自定义请求（cURL，高级）", value="custom", variable=self.mode_var,
             command=self._toggle_custom,
         ).pack(side="left", padx=(16, 0))
 
@@ -178,11 +189,17 @@ class App:
         ttk.Label(self.auto_frame, text="门户地址（可选）：").grid(row=0, column=0, sticky="w")
         self.portal_var = tk.StringVar()
         ttk.Entry(self.auto_frame, textvariable=self.portal_var).grid(row=0, column=1, sticky="ew")
+        ttk.Label(self.auto_frame, text="运营商/服务：").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.service_var = tk.StringVar(value="自动识别（推荐）")
+        ttk.Combobox(
+            self.auto_frame, textvariable=self.service_var, state="readonly", width=22,
+            values=[name for name, _ in SERVICE_OPTIONS],
+        ).grid(row=1, column=1, sticky="w", pady=(6, 0))
         ttk.Label(
             self.auto_frame,
-            text="留空即自动探测；若自动探测失败，可把浏览器地址栏看到的认证页网址粘贴到这里。",
+            text="门户地址留空即自动探测；运营商一般保持“自动识别”即可，自动失败时可手动指定。",
             foreground="#777777",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         self.custom_frame = ttk.Frame(self.mode_container)
         hint = (
@@ -247,6 +264,7 @@ class App:
         self.pwd_var.set(self.password)
         self.mode_var.set(cfg.get("mode", "auto"))
         self.portal_var.set(cfg.get("portal_url", ""))
+        self.service_var.set(SERVICE_NAMES.get((cfg.get("service") or "").strip(), "自动识别（推荐）"))
         self.curl_text.insert("1.0", cfg.get("custom_curl", ""))
         self.auto_start_var.set(bool(cfg.get("auto_on_start", True)))
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
@@ -351,8 +369,14 @@ class App:
             self._set_status("● 在线", "#1a7f37")
         else:
             self._set_status("● 未登录 / 离线", "#c62828")
+        dirty = False
         if res.discovered_portal and res.discovered_portal != self.cfg.get("last_portal", ""):
             self.cfg["last_portal"] = res.discovered_portal
+            dirty = True
+        if res.service and res.service != self.cfg.get("last_service", ""):
+            self.cfg["last_service"] = res.service
+            dirty = True
+        if dirty:
             save_config(self.cfg)
 
     def _on_tray_action(self, act):
@@ -394,6 +418,8 @@ class App:
             "mode": self.mode_var.get(),
             "portal_url": self.portal_var.get().strip(),
             "custom_curl": self.curl_text.get("1.0", "end").strip(),
+            "service": next((code for name, code in SERVICE_OPTIONS if name == self.service_var.get()), ""),
+            "last_service": self.cfg.get("last_service", ""),
             "last_portal": self.cfg.get("last_portal", ""),
         }
 
@@ -493,6 +519,7 @@ class App:
         cfg["username"] = user
         cfg["mode"] = mode
         cfg["portal_url"] = self.portal_var.get().strip()
+        cfg["service"] = next((code for name, code in SERVICE_OPTIONS if name == self.service_var.get()), "")
         cfg["custom_curl"] = curl
         cfg["auto_on_start"] = bool(self.auto_start_var.get())
         cfg["periodic_enabled"] = bool(self.periodic_var.get())

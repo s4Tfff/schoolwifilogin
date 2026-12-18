@@ -9,6 +9,8 @@ import urllib.parse
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
+import spa_portal
+
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -31,6 +33,7 @@ class LoginResult:
     message: str
     online: bool = False
     discovered_portal: str = ""
+    service: str = ""
 
 
 def decode_body(data: bytes) -> str:
@@ -47,9 +50,9 @@ def http_request(url, method="GET", body=None, headers=None, timeout=TIMEOUT):
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("无效地址: %s" % url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    path = parts.path or "/"
+    path = urllib.parse.quote(parts.path or "/", safe="/%:@!$&'()*+,;=~")
     if parts.query:
-        path += "?" + parts.query
+        path += "?" + urllib.parse.quote(parts.query, safe="=&%/:@!$()*+,;?~'")
     hdrs = {
         "User-Agent": UA,
         "Accept": "*/*",
@@ -481,18 +484,18 @@ def custom_login(cfg, log):
     return snippet
 
 
-def _verify(log, what, discovered=""):
+def _verify(log, what, discovered="", service=""):
     log("等待 2 秒后验证网络状态...")
     time.sleep(2)
     for _ in range(3):
         online, _ = check_online()
         if online:
             log("登录成功，网络已连通")
-            return LoginResult(True, "登录成功", online=True, discovered_portal=discovered)
+            return LoginResult(True, "登录成功", online=True, discovered_portal=discovered, service=service)
         time.sleep(2)
     log("已提交%s，但网络仍显示未连通" % what)
     return LoginResult(
-        False, "已提交请求但网络仍未连通，请查看日志", online=False, discovered_portal=discovered,
+        False, "已提交请求但网络仍未连通，请查看日志", online=False, discovered_portal=discovered, service=service,
     )
 
 
@@ -545,6 +548,21 @@ def perform_login(cfg, log):
         if final_url != pu:
             log("门户最终地址: %s" % final_url)
         try:
+            if spa_portal.looks_like_spa_portal(final_url, page):
+                log("识别为学校统一认证（SPA）门户，开始全自动登录...")
+                ok, msg, svc = spa_portal.spa_login(
+                    final_url, page, username, password, log,
+                    preferred_service=(cfg.get("service") or "").strip(),
+                    last_service=cfg.get("last_service") or "",
+                )
+                if ok:
+                    res = _verify(log, "登录请求", discovered, svc)
+                    if res.ok:
+                        res.message = "登录成功"
+                    return res
+                last_err = msg or "统一认证登录未成功"
+                log("统一认证登录未成功: %s" % last_err)
+                continue
             if _looks_like_ruijie(final_url, page):
                 ok, msg = ruijie_login(final_url, username, password, log)
                 if ok:
@@ -561,8 +579,8 @@ def perform_login(cfg, log):
         except Exception as exc:
             log("登录过程出错: %s" % exc)
             last_err = str(exc)
-    log("自动登录未成功。建议：在浏览器手动登录一次，按 F12 → 网络，找到提交账号密码的请求，"
-        "右键选择“复制为 cURL”，切换到“自定义请求”模式粘贴即可。")
+    log("自动登录未成功。请检查：1) 学号/密码是否正确；2) 是否已连接校园网 Wi-Fi 或网线。"
+        "如仍失败，可先在浏览器中手动登录一次校园网，再回来点击“立即登录”。")
     return LoginResult(
         False, "自动登录未成功" + ("：" + last_err if last_err else ""),
         online=False, discovered_portal=discovered,
