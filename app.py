@@ -15,7 +15,11 @@ from tkinter import messagebox, scrolledtext, ttk
 import portal
 import security
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "CampusNetAutoLogin"

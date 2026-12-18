@@ -3,3 +3,8 @@ __pycache__/
 *.log
 # 本地配置（含个人账号与加密后的密码），请勿提交
 config.json
+
+# PyInstaller 打包产物
+build/
+dist/
+*.spec

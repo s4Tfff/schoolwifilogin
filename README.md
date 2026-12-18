@@ -6,6 +6,19 @@ Windows 本地常驻小工具：程序启动（或开机）后自动检测网络
 
 纯 Python 标准库实现，**零第三方依赖**，所有操作都在本机完成，不依赖任何外部服务或 AI。
 
+## 直接下载使用（免安装，推荐）
+
+不想装 Python？到 [Releases](https://github.com/s4Tfff/schoolwifilogin/releases/latest) 页面下载：
+
+| 文件 | 说明 |
+| --- | --- |
+| `CampusNetAutoLogin-v1.0.0-win64.zip` | **推荐**：免安装压缩包，解压后双击 `CampusNetAutoLogin.exe` 即可运行（内含使用说明） |
+| `CampusNetAutoLogin.exe` | 单文件 exe，下载后直接双击运行 |
+
+- 免安装版已内置 Python 运行时，无需安装 Python 或任何依赖
+- 配置 `config.json` 会生成在 exe 同目录下，解压到固定文件夹再使用，不要直接在压缩包里双击运行
+- 首次运行需填写学号、密码并点击「保存账号」
+
 ## 功能
 
 - 启动时自动检测网络：已在线则跳过，断网才发起登录
