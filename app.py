@@ -23,6 +23,8 @@ APP_NAME = "CampusNetAutoLogin"
 DEFAULTS = {
     "username": "",
     "password_enc": "",
+    "accounts": [],
+    "active_account": "",
     "mode": "auto",
     "portal_url": "",
     "custom_curl": "",
@@ -56,6 +58,33 @@ def load_config():
                     cfg[k] = data[k]
     except Exception:
         pass
+    accounts = []
+    raw_accounts = cfg.get("accounts")
+    if isinstance(raw_accounts, list):
+        for a in raw_accounts:
+            if isinstance(a, dict) and a.get("username"):
+                accounts.append({
+                    "username": str(a.get("username", "")).strip(),
+                    "password_enc": str(a.get("password_enc", "")),
+                })
+    cfg["accounts"] = accounts
+    if not accounts and cfg.get("username") and cfg.get("password_enc"):
+        accounts.append({
+            "username": str(cfg.get("username", "")).strip(),
+            "password_enc": str(cfg.get("password_enc", "")),
+        })
+    if accounts:
+        active = str(cfg.get("active_account") or "").strip()
+        rec = next((a for a in accounts if a["username"] == active), None)
+        if rec is None:
+            rec = next((a for a in accounts if a["username"] == cfg.get("username")), accounts[0])
+        cfg["active_account"] = rec["username"]
+        cfg["username"] = rec["username"]
+        cfg["password_enc"] = rec["password_enc"]
+    else:
+        cfg["active_account"] = ""
+        cfg["username"] = ""
+        cfg["password_enc"] = ""
     return cfg
 
 
@@ -114,9 +143,9 @@ class App:
         self._hidden_logged = False
         self._detecting = False
 
-        root.title("校园网自动登录")
-        root.geometry("700x700")
-        root.minsize(640, 620)
+        root.title("南通职业大学校园网自动登录")
+        root.geometry("700x720")
+        root.minsize(640, 640)
         style = ttk.Style()
         try:
             style.theme_use("vista")
@@ -130,7 +159,7 @@ class App:
         root.after(120, self._pump)
         root.after(600, self._on_startup)
         root.after(1000, self._tick)
-        self._append_log("程序已就绪。账号密码仅保存在本机（密码经 Windows 加密存储）。")
+        self._append_log("程序已就绪。仅适用于南通职业大学校园网（nap.ntvu.edu.cn）；账号密码仅保存在本机（经 Windows 加密存储）。")
 
     # ---------- 界面 ----------
     def _build_ui(self):
@@ -153,48 +182,40 @@ class App:
         self.login_btn = ttk.Button(btns, text="立即登录", command=self._start_login)
         self.login_btn.pack(side="left")
 
-        acc = ttk.LabelFrame(main, text="账号设置", padding=10)
+        acc = ttk.LabelFrame(main, text="账号设置（密码本）", padding=10)
         acc.pack(fill="x", pady=(10, 0))
         acc.columnconfigure(1, weight=1)
-        ttk.Label(acc, text="账号：").grid(row=0, column=0, sticky="w")
+
+        ttk.Label(acc, text="账号本：").grid(row=0, column=0, sticky="w")
+        self.account_var = tk.StringVar()
+        self.account_combo = ttk.Combobox(
+            acc, textvariable=self.account_var, state="readonly", width=24,
+        )
+        self.account_combo.grid(row=0, column=1, sticky="ew")
+        self.account_combo.bind("<<ComboboxSelected>>", self._on_account_select)
+        book_btns = ttk.Frame(acc)
+        book_btns.grid(row=0, column=2, sticky="w", padx=(8, 0))
+        ttk.Button(book_btns, text="保存账号", command=self._on_save_account).pack(side="left")
+        ttk.Button(book_btns, text="删除账号", command=self._on_delete_account).pack(side="left", padx=(6, 0))
+
+        ttk.Label(acc, text="账号：").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.user_var = tk.StringVar()
-        ttk.Entry(acc, textvariable=self.user_var).grid(row=0, column=1, columnspan=2, sticky="ew")
-        ttk.Label(acc, text="密码：").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Entry(acc, textvariable=self.user_var).grid(row=1, column=1, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(acc, text="密码：").grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.pwd_var = tk.StringVar()
         self.pwd_entry = ttk.Entry(acc, textvariable=self.pwd_var, show="●")
-        self.pwd_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        self.pwd_entry.grid(row=2, column=1, sticky="ew", pady=(6, 0))
         self.show_pwd_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             acc, text="显示密码", variable=self.show_pwd_var, command=self._toggle_show_pwd,
-        ).grid(row=1, column=2, sticky="w", padx=(8, 0), pady=(6, 0))
+        ).grid(row=2, column=2, sticky="w", padx=(8, 0), pady=(6, 0))
 
-        ttk.Label(acc, text="登录方式：").grid(row=2, column=0, sticky="w", pady=(8, 0))
-        self.mode_var = tk.StringVar(value="auto")
-        mf = ttk.Frame(acc)
-        mf.grid(row=2, column=1, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Radiobutton(
-            mf, text="自动识别门户（推荐）", value="auto", variable=self.mode_var,
-            command=self._toggle_custom,
-        ).pack(side="left")
-        ttk.Radiobutton(
-            mf, text="自定义请求（cURL，高级）", value="custom", variable=self.mode_var,
-            command=self._toggle_custom,
-        ).pack(side="left", padx=(16, 0))
-
-        self.mode_container = ttk.Frame(acc)
-        self.mode_container.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
-
-        self.auto_frame = ttk.Frame(self.mode_container)
-        self.auto_frame.columnconfigure(1, weight=1)
-        ttk.Label(self.auto_frame, text="门户地址（可选）：").grid(row=0, column=0, sticky="w")
-        self.portal_var = tk.StringVar()
-        ttk.Entry(self.auto_frame, textvariable=self.portal_var).grid(row=0, column=1, sticky="ew")
-        ttk.Label(self.auto_frame, text="登录方式：").grid(row=1, column=0, sticky="nw", pady=(8, 0))
+        ttk.Label(acc, text="登录方式：").grid(row=3, column=0, sticky="w", pady=(8, 0))
         self.service_var = tk.StringVar(value="")
-        sf = ttk.Frame(self.auto_frame)
-        sf.grid(row=1, column=1, sticky="w", pady=(8, 0))
+        sf = ttk.Frame(acc)
+        sf.grid(row=3, column=1, columnspan=2, sticky="w", pady=(8, 0))
         self.service_buttons = {}
-        for idx, (name, code) in enumerate(SERVICE_OPTIONS):
+        for name, code in SERVICE_OPTIONS:
             rb = tk.Radiobutton(
                 sf, text=name, value=code, variable=self.service_var, indicatoron=False,
                 font=("Microsoft YaHei UI", 10), padx=10, pady=4, bd=1, relief="raised",
@@ -203,30 +224,16 @@ class App:
             rb.pack(side="left", padx=(0, 6))
             self.service_buttons[code] = rb
         ttk.Label(
-            self.auto_frame,
-            text="门户地址留空即自动探测；一般保持“自动识别（推荐）”即可，若自动识别失败可点选对应的运营商。",
-            foreground="#777777",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            acc,
+            text="仅适用于南通职业大学校园网（nap.ntvu.edu.cn），其他学校未测试。"
+                 "登录方式一般保持“自动识别”即可；自动识别失败时可点选对应运营商。",
+            foreground="#777777", wraplength=640, justify="left",
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        self.custom_frame = ttk.Frame(self.mode_container)
-        hint = (
-            "使用方法：先在浏览器里手动登录校园网一次 → 按 F12 打开开发者工具 → “网络(Network)” → "
-            "勾选“保留日志” → 等掉线后重新登录 → 找到提交账号密码的那条请求 → 右键 → 复制 → "
-            "“复制为 cURL (bash)” → 粘贴到下面。\n"
-            "请把请求中的真实账号、密码分别替换为 {username} 和 {password}（也可点下方按钮自动替换）。"
-        )
         ttk.Label(
-            self.custom_frame, text=hint, foreground="#555555", wraplength=620, justify="left",
-        ).pack(anchor="w")
-        txt_wrap = ttk.Frame(self.custom_frame)
-        txt_wrap.pack(fill="x", pady=(6, 0))
-        self.curl_text = tk.Text(txt_wrap, height=7, wrap="char", font=("Consolas", 9))
-        sb = ttk.Scrollbar(txt_wrap, orient="vertical", command=self.curl_text.yview)
-        self.curl_text.configure(yscrollcommand=sb.set)
-        self.curl_text.pack(side="left", fill="x", expand=True)
-        sb.pack(side="right", fill="y")
-        ttk.Button(
-            self.custom_frame, text="把账号密码自动替换为占位符", command=self._to_placeholders,
+            main,
+            text="小提示：填好账号密码后点“保存账号”可存入密码本；下次在“账号本”下拉框里切换即可登录。",
+            foreground="#777777", wraplength=660, justify="left",
         ).pack(anchor="w", pady=(6, 0))
 
         trig = ttk.LabelFrame(main, text="触发方式", padding=10)
@@ -267,54 +274,108 @@ class App:
 
     def _load_into_ui(self):
         cfg = self.cfg
-        self.user_var.set(cfg.get("username", ""))
-        self.pwd_var.set(self.password)
-        self.mode_var.set(cfg.get("mode", "auto"))
-        self.portal_var.set(cfg.get("portal_url", ""))
         self.service_var.set((cfg.get("service") or "").strip())
-        self.curl_text.insert("1.0", cfg.get("custom_curl", ""))
         self.auto_start_var.set(bool(cfg.get("auto_on_start", True)))
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
         self.interval_var.set(str(cfg.get("interval_min", 10)))
         self.autostart_var.set(bool(cfg.get("autostart", False)))
-        self._toggle_custom()
-
-    def _toggle_custom(self):
-        self.auto_frame.pack_forget()
-        self.custom_frame.pack_forget()
-        if self.mode_var.get() == "custom":
-            self.custom_frame.pack(fill="x")
-        else:
-            self.auto_frame.pack(fill="x")
+        self.user_var.set(cfg.get("username", ""))
+        self.password = security.unprotect(cfg.get("password_enc", ""))
+        self.pwd_var.set(self.password)
+        self._refresh_account_list(select=cfg.get("active_account", ""))
 
     def _toggle_show_pwd(self):
         self.pwd_entry.configure(show="" if self.show_pwd_var.get() else "●")
 
-    def _to_placeholders(self):
-        text = self.curl_text.get("1.0", "end").strip()
-        if not text:
-            messagebox.showinfo("提示", "请先粘贴 cURL 内容")
-            return
+    # ---------- 密码本 ----------
+    def _accounts(self):
+        return [a for a in self.cfg.get("accounts", []) if isinstance(a, dict) and a.get("username")]
+
+    def _account_by_name(self, name):
+        for a in self._accounts():
+            if a.get("username") == name:
+                return a
+        return None
+
+    def _refresh_account_list(self, select=""):
+        names = [a["username"] for a in self._accounts()]
+        self.account_combo["values"] = names
+        self.account_var.set(select if select in names else "")
+
+    def _apply_active_account(self, name, log_it=True):
+        rec = self._account_by_name(name)
+        if not rec:
+            return False
+        pwd = security.unprotect(rec.get("password_enc", ""))
+        self.user_var.set(rec["username"])
+        self.pwd_var.set(pwd)
+        self.password = pwd
+        self.cfg["active_account"] = rec["username"]
+        self.cfg["username"] = rec["username"]
+        self.cfg["password_enc"] = rec.get("password_enc", "")
+        save_config(self.cfg)
+        self._refresh_account_list(select=rec["username"])
+        if log_it:
+            self._append_log("已切换到账号：%s" % rec["username"])
+        return True
+
+    def _on_account_select(self, event=None):
+        name = (self.account_var.get() or "").strip()
+        if name:
+            self._apply_active_account(name)
+
+    def _on_save_account(self):
         user = self.user_var.get().strip()
         pwd = self.pwd_var.get()
-        new = text
-        for value, token in (
-            (pwd, "{password}"),
-            (urllib.parse.quote_plus(pwd), "{password_enc}") if pwd else ("", ""),
-            (urllib.parse.quote_plus(pwd).replace("+", "%20"), "{password_enc}") if pwd else ("", ""),
-        ):
-            if value:
-                new = _replace_outside_placeholders(new, value, token)
-        for value, token in (
-            (user, "{username}"),
-            (urllib.parse.quote_plus(user), "{username_enc}") if user else ("", ""),
-            (urllib.parse.quote_plus(user).replace("+", "%20"), "{username_enc}") if user else ("", ""),
-        ):
-            if value:
-                new = _replace_outside_placeholders(new, value, token)
-        self.curl_text.delete("1.0", "end")
-        self.curl_text.insert("1.0", new)
-        self._append_log("已尝试把 cURL 中的账号密码替换为占位符，请检查文本确认无误后保存。")
+        if not user or not pwd:
+            messagebox.showwarning("提示", "请先填写账号和密码")
+            return
+        enc = security.protect(pwd)
+        if not enc:
+            messagebox.showerror("错误", "密码加密保存失败，无法写入密码本")
+            return
+        accounts = [dict(a) for a in self._accounts()]
+        rec = next((a for a in accounts if a.get("username") == user), None)
+        if rec is None:
+            accounts.append({"username": user, "password_enc": enc})
+            action = "新增"
+        else:
+            rec["password_enc"] = enc
+            action = "更新"
+        self.cfg["accounts"] = accounts
+        self.cfg["active_account"] = user
+        self.cfg["username"] = user
+        self.cfg["password_enc"] = enc
+        self.password = pwd
+        save_config(self.cfg)
+        self._refresh_account_list(select=user)
+        self._append_log("账号 %s 已%s到密码本，并设为当前登录账号" % (user, action))
+
+    def _on_delete_account(self):
+        user = self.user_var.get().strip()
+        rec = self._account_by_name(user)
+        if not rec:
+            messagebox.showinfo("提示", "当前填写的账号不在密码本中")
+            return
+        if not messagebox.askyesno("确认删除", "确定从密码本中删除账号 %s 吗？" % user):
+            return
+        accounts = [dict(a) for a in self._accounts() if a.get("username") != user]
+        self.cfg["accounts"] = accounts
+        save_config(self.cfg)
+        if accounts:
+            nxt = accounts[0]["username"]
+            self._apply_active_account(nxt, log_it=False)
+            self._append_log("已从密码本删除账号 %s，并切换到账号 %s" % (user, nxt))
+        else:
+            self.cfg["active_account"] = ""
+            self.cfg["username"] = ""
+            self.cfg["password_enc"] = ""
+            save_config(self.cfg)
+            self.user_var.set("")
+            self.pwd_var.set("")
+            self.password = ""
+            self._refresh_account_list()
+            self._append_log("已从密码本删除账号 %s，密码本已清空" % user)
 
     # ---------- 日志与状态 ----------
     def _append_log(self, msg):
@@ -422,9 +483,9 @@ class App:
         return {
             "username": self.user_var.get().strip(),
             "password": self.pwd_var.get(),
-            "mode": self.mode_var.get(),
-            "portal_url": self.portal_var.get().strip(),
-            "custom_curl": self.curl_text.get("1.0", "end").strip(),
+            "mode": "auto",
+            "portal_url": "",
+            "custom_curl": "",
             "service": self.service_var.get(),
             "last_service": self.cfg.get("last_service", ""),
             "last_portal": self.cfg.get("last_portal", ""),
@@ -492,19 +553,6 @@ class App:
         cfg = self.cfg
         user = self.user_var.get().strip()
         pwd = self.pwd_var.get()
-        mode = self.mode_var.get()
-        curl = self.curl_text.get("1.0", "end").strip()
-        if mode == "custom":
-            if not curl:
-                self._append_log("自定义请求模式下请先粘贴 cURL 内容")
-                messagebox.showwarning("提示", "自定义请求模式下请先粘贴 cURL 内容")
-                return
-            try:
-                portal.parse_curl(curl)
-            except Exception as exc:
-                self._append_log("cURL 解析失败：%s" % exc)
-                messagebox.showerror("cURL 解析失败", str(exc))
-                return
         try:
             interval = int(str(self.interval_var.get()).strip())
             interval = min(1440, max(1, interval))
@@ -523,26 +571,31 @@ class App:
                 self._append_log("设置开机自启动失败: %s" % exc)
                 self.autostart_var.set(old_auto)
 
-        cfg["username"] = user
-        cfg["mode"] = mode
-        cfg["portal_url"] = self.portal_var.get().strip()
+        if user and pwd:
+            enc = security.protect(pwd)
+            if enc:
+                accounts = [dict(a) for a in self._accounts()]
+                rec = next((a for a in accounts if a.get("username") == user), None)
+                if rec is None:
+                    accounts.append({"username": user, "password_enc": enc})
+                else:
+                    rec["password_enc"] = enc
+                cfg["accounts"] = accounts
+                cfg["active_account"] = user
+                cfg["username"] = user
+                cfg["password_enc"] = enc
+                self.password = pwd
+                self._refresh_account_list(select=user)
+            else:
+                self._append_log("警告：密码加密保存失败，账号未写入密码本")
+        elif user or pwd:
+            self._append_log("账号或密码有一项为空，本次未更新密码本")
+
+        cfg["mode"] = "auto"
         cfg["service"] = self.service_var.get()
-        cfg["custom_curl"] = curl
         cfg["auto_on_start"] = bool(self.auto_start_var.get())
         cfg["periodic_enabled"] = bool(self.periodic_var.get())
         cfg["interval_min"] = interval
-
-        if pwd:
-            enc = security.protect(pwd)
-            if enc:
-                cfg["password_enc"] = enc
-                self.password = pwd
-            else:
-                cfg["password_enc"] = ""
-                self._append_log("警告：密码加密保存失败，密码未写入配置文件")
-        else:
-            cfg["password_enc"] = ""
-            self.password = ""
 
         save_config(cfg)
         self._append_log("设置已保存（配置文件：%s）" % CONFIG_PATH)
@@ -552,7 +605,7 @@ class App:
         try:
             from tray import TrayIcon
             self.tray = TrayIcon(
-                "校园网自动登录：双击打开主窗口", lambda act: self.ui_q.put(("tray", act)),
+                "南通职业大学校园网自动登录：双击打开主窗口", lambda act: self.ui_q.put(("tray", act)),
             )
             self.tray.start()
         except Exception as exc:
