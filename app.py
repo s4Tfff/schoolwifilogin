@@ -37,10 +37,10 @@ DEFAULTS = {
 
 SERVICE_OPTIONS = [
     ("自动识别（推荐）", ""),
-    ("校园网", "PUBLIC"),
-    ("中国电信", "CTCC"),
-    ("中国联通", "CUCC"),
     ("中国移动", "CMCC"),
+    ("中国联通", "CUCC"),
+    ("中国电信", "CTCC"),
+    ("校园网", "PUBLIC"),
 ]
 SERVICE_NAMES = {code: name for name, code in SERVICE_OPTIONS}
 
@@ -189,17 +189,24 @@ class App:
         ttk.Label(self.auto_frame, text="门户地址（可选）：").grid(row=0, column=0, sticky="w")
         self.portal_var = tk.StringVar()
         ttk.Entry(self.auto_frame, textvariable=self.portal_var).grid(row=0, column=1, sticky="ew")
-        ttk.Label(self.auto_frame, text="运营商/服务：").grid(row=1, column=0, sticky="w", pady=(6, 0))
-        self.service_var = tk.StringVar(value="自动识别（推荐）")
-        ttk.Combobox(
-            self.auto_frame, textvariable=self.service_var, state="readonly", width=22,
-            values=[name for name, _ in SERVICE_OPTIONS],
-        ).grid(row=1, column=1, sticky="w", pady=(6, 0))
+        ttk.Label(self.auto_frame, text="登录方式：").grid(row=1, column=0, sticky="nw", pady=(8, 0))
+        self.service_var = tk.StringVar(value="")
+        sf = ttk.Frame(self.auto_frame)
+        sf.grid(row=1, column=1, sticky="w", pady=(8, 0))
+        self.service_buttons = {}
+        for idx, (name, code) in enumerate(SERVICE_OPTIONS):
+            rb = tk.Radiobutton(
+                sf, text=name, value=code, variable=self.service_var, indicatoron=False,
+                font=("Microsoft YaHei UI", 10), padx=10, pady=4, bd=1, relief="raised",
+                offrelief="raised", selectcolor="#cfe3ff", cursor="hand2",
+            )
+            rb.pack(side="left", padx=(0, 6))
+            self.service_buttons[code] = rb
         ttk.Label(
             self.auto_frame,
-            text="门户地址留空即自动探测；运营商一般保持“自动识别”即可，自动失败时可手动指定。",
+            text="门户地址留空即自动探测；一般保持“自动识别（推荐）”即可，若自动识别失败可点选对应的运营商。",
             foreground="#777777",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         self.custom_frame = ttk.Frame(self.mode_container)
         hint = (
@@ -264,7 +271,7 @@ class App:
         self.pwd_var.set(self.password)
         self.mode_var.set(cfg.get("mode", "auto"))
         self.portal_var.set(cfg.get("portal_url", ""))
-        self.service_var.set(SERVICE_NAMES.get((cfg.get("service") or "").strip(), "自动识别（推荐）"))
+        self.service_var.set((cfg.get("service") or "").strip())
         self.curl_text.insert("1.0", cfg.get("custom_curl", ""))
         self.auto_start_var.set(bool(cfg.get("auto_on_start", True)))
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
@@ -418,7 +425,7 @@ class App:
             "mode": self.mode_var.get(),
             "portal_url": self.portal_var.get().strip(),
             "custom_curl": self.curl_text.get("1.0", "end").strip(),
-            "service": next((code for name, code in SERVICE_OPTIONS if name == self.service_var.get()), ""),
+            "service": self.service_var.get(),
             "last_service": self.cfg.get("last_service", ""),
             "last_portal": self.cfg.get("last_portal", ""),
         }
@@ -519,7 +526,7 @@ class App:
         cfg["username"] = user
         cfg["mode"] = mode
         cfg["portal_url"] = self.portal_var.get().strip()
-        cfg["service"] = next((code for name, code in SERVICE_OPTIONS if name == self.service_var.get()), "")
+        cfg["service"] = self.service_var.get()
         cfg["custom_curl"] = curl
         cfg["auto_on_start"] = bool(self.auto_start_var.get())
         cfg["periodic_enabled"] = bool(self.periodic_var.get())
