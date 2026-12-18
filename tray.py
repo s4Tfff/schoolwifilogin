@@ -109,7 +109,7 @@ kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 
 class TrayIcon:
-    """后台线程运行托盘图标；动作通过 on_action("show"|"login"|"quit") 回调。"""
+    """后台线程运行托盘图标；动作通过 on_action("show"|"login"|"logout"|"quit") 回调。"""
 
     def __init__(self, tooltip, on_action):
         self.tooltip = tooltip[:127]
@@ -151,7 +151,8 @@ class TrayIcon:
         menu = user32.CreatePopupMenu()
         user32.AppendMenuW(menu, MF_STRING, 1, "显示主窗口")
         user32.AppendMenuW(menu, MF_STRING, 2, "立即登录")
-        user32.AppendMenuW(menu, MF_STRING, 3, "退出程序")
+        user32.AppendMenuW(menu, MF_STRING, 3, "退出登录")
+        user32.AppendMenuW(menu, MF_STRING, 4, "退出程序")
         pt = POINT()
         user32.GetCursorPos(ctypes.byref(pt))
         user32.SetForegroundWindow(hwnd)
@@ -165,6 +166,8 @@ class TrayIcon:
         elif cmd == 2:
             self._emit("login")
         elif cmd == 3:
+            self._emit("logout")
+        elif cmd == 4:
             self._emit("quit")
 
     def _wndproc(self, hwnd, msg, wparam, lparam):

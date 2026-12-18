@@ -185,6 +185,8 @@ class App:
         self.detect_btn.pack(side="left", padx=(0, 8))
         self.login_btn = ttk.Button(btns, text="立即登录", command=self._start_login)
         self.login_btn.pack(side="left")
+        self.logout_btn = ttk.Button(btns, text="退出登录", command=self._logout_clicked)
+        self.logout_btn.pack(side="left", padx=(8, 0))
 
         acc = ttk.LabelFrame(main, text="账号设置（密码本）", padding=10)
         acc.pack(fill="x", pady=(10, 0))
@@ -506,6 +508,7 @@ class App:
         state = "normal" if enabled else "disabled"
         self.detect_btn.configure(state=state)
         self.login_btn.configure(state=state)
+        self.logout_btn.configure(state=state)
 
     # ---------- 事件泵（后台线程 -> 界面） ----------
     def _pump(self):
@@ -516,6 +519,8 @@ class App:
                     self._append_log(payload)
                 elif kind == "result":
                     self._on_login_result(payload)
+                elif kind == "logout_result":
+                    self._on_logout_result(payload)
                 elif kind == "netcheck":
                     self._on_netcheck(payload)
                 elif kind == "tray":
@@ -560,6 +565,9 @@ class App:
             self._show_window()
         elif act == "login":
             self._start_login(interactive=False)
+        elif act == "logout":
+            self._show_window()
+            self._logout_clicked()
         elif act == "quit":
             self._quit()
 
@@ -625,6 +633,61 @@ class App:
             log("发生未预期错误: %r" % exc)
             res = portal.LoginResult(False, "发生错误: %s" % exc)
         self.ui_q.put(("result", res))
+
+    # ---------- 退出登录 ----------
+    def _logout_clicked(self):
+        if self.worker_running:
+            self._append_log("任务正在进行中，请稍候...")
+            return
+        if not messagebox.askyesno(
+            "退出登录", "确定要退出校园网登录吗？\n退出后本机将断开校园网连接，需要重新登录才能上网。",
+        ):
+            return
+        self._start_logout()
+
+    def _start_logout(self):
+        if self.worker_running:
+            self._append_log("任务正在进行中，请稍候...")
+            return
+        cfg = self._collect_runtime_cfg()
+        self.worker_running = True
+        self._set_status("● 退出登录中...", "#b26a00")
+        self._set_buttons_enabled(False)
+        threading.Thread(target=self._logout_worker, args=(cfg,), daemon=True).start()
+
+    def _logout_worker(self, cfg):
+        def log(msg):
+            self.ui_q.put(("log", msg))
+
+        try:
+            res = portal.perform_logout(cfg, log)
+        except Exception as exc:
+            log("退出登录出错: %r" % exc)
+            res = portal.LoginResult(False, "退出登录出错: %s" % exc)
+        self.ui_q.put(("logout_result", res))
+
+    def _on_logout_result(self, res):
+        self.worker_running = False
+        self._set_buttons_enabled(True)
+        now = datetime.now().strftime("%H:%M:%S")
+        self.last_var.set("上次操作 %s：%s" % (now, res.message))
+        if res.ok:
+            self.last_check_ts = time.time()
+            self._set_status("● 未登录 / 离线", "#c62828")
+            self._append_log("退出登录：%s" % res.message)
+            if self.periodic_var.get():
+                try:
+                    interval = max(1, int(str(self.interval_var.get()).strip()))
+                except Exception:
+                    interval = 10
+                self._append_log(
+                    "提示：已开启定时检测，%d 分钟后将自动检测并重新登录；"
+                    "如需保持离线，请取消勾选“定时检测”并点击“保存设置”。" % interval
+                )
+        else:
+            self._append_log(res.message)
+            if res.online:
+                self._set_status("● 在线", "#1a7f37")
 
     def _on_startup(self):
         if not self.auto_start_var.get():

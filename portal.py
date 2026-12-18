@@ -585,3 +585,44 @@ def perform_login(cfg, log):
         False, "自动登录未成功" + ("：" + last_err if last_err else ""),
         online=False, discovered_portal=discovered,
     )
+
+
+def perform_logout(cfg, log):
+    """退出校园网登录（仅支持南通职业大学统一认证 SPA 门户）。"""
+    log("正在检测网络连通性...")
+    online, _candidates = check_online()
+    if not online:
+        log("当前未联网，无需退出登录")
+        return LoginResult(True, "当前未登录，无需退出", online=False)
+
+    cand_list = []
+    manual = (cfg.get("portal_url") or "").strip()
+    last = cfg.get("last_portal") or ""
+    for u in (manual, last, "https://nap.ntvu.edu.cn/"):
+        if u and u not in cand_list:
+            cand_list.append(u)
+
+    last_err = ""
+    for pu in cand_list:
+        try:
+            ok, msg = spa_portal.spa_logout(pu, log)
+        except Exception as exc:
+            log("退出登录失败 %s: %s" % (pu, exc))
+            last_err = str(exc)
+            continue
+        if not ok:
+            last_err = msg or "门户未返回成功"
+            log("退出登录未成功：%s" % last_err)
+            continue
+        log("等待 2 秒后确认网络状态...")
+        time.sleep(2)
+        still_online, _ = check_online()
+        if not still_online:
+            log("已退出登录，网络已断开")
+            return LoginResult(True, msg or "已退出登录", online=False)
+        last_err = "门户返回已退出，但网络仍显示连通"
+        log("门户返回已退出，但网络仍显示连通，尝试其他入口...")
+    log("退出登录未成功：%s" % (last_err or "未知原因"))
+    return LoginResult(
+        False, "退出登录未成功" + ("：" + last_err if last_err else ""), online=True,
+    )

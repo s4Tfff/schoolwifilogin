@@ -507,3 +507,44 @@ def spa_login(portal_url, page_html, username, password, log, preferred_service=
 
     pref = preferred_service or last_service
     return _choose_service(sess, info, username, pref, log)
+
+
+def spa_logout(portal_url, log):
+    """退出学校统一认证（SPA）门户的当前登录。返回 (ok, message)。"""
+    parts = urllib.parse.urlsplit(portal_url or "")
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return False, "门户地址无效"
+    entry = "%s://%s/" % (parts.scheme, parts.netloc)
+    sess = PortalSession(log)
+    try:
+        info = _open_portal(sess, entry, log)
+    except Exception as exc:
+        return False, "打开门户失败：%s" % exc
+    log("门户会话: sessionId=%s" % info["sessionId"])
+
+    node, _err = _get_current_node(sess, info, log)
+    if node is not None:
+        path = str(node.get("currentNodePath") or "")
+        if path:
+            log("当前门户流程节点：%s" % path)
+        if path and path.lower() != "finish":
+            return True, "当前未登录，无需退出"
+
+    body = json.dumps({"sessionId": info["sessionId"]})
+    status, hdrs, data, final, hist = sess.post(
+        info["base"] + "/eportal/network/offline", body, _api_headers(info), follow=False,
+    )
+    j = _json_or_none(data)
+    if isinstance(j, dict) and j.get("code") == 200:
+        log("门户已退出登录")
+        return True, "已退出登录"
+    msg = ""
+    if isinstance(j, dict):
+        d = j.get("data")
+        if isinstance(d, dict):
+            msg = str(d.get("message") or "").strip()
+        if not msg:
+            msg = str(j.get("message") or "").strip()
+    if "已不在线" in msg:
+        return True, "当前未登录，无需退出"
+    return False, msg or _html_text(_decode(data), 120) or ("HTTP %s" % status)
