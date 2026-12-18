@@ -37,6 +37,8 @@ DEFAULTS = {
     "auto_on_start": True,
     "periodic_enabled": False,
     "interval_min": 10,
+    "auto_exit_enabled": True,
+    "auto_exit_minutes": 1,
     "autostart": False,
     "last_portal": "",
 }
@@ -146,6 +148,7 @@ class App:
         self.tray = None
         self._hidden_logged = False
         self._detecting = False
+        self._auto_exit_job = None
 
         root.title("南通职业大学校园网自动登录")
         root.geometry("700x720")
@@ -306,6 +309,22 @@ class App:
         ttk.Checkbutton(
             trig, text="程序启动时自动检测并登录", variable=self.auto_start_var,
         ).pack(anchor="w")
+        exit_row = ttk.Frame(trig)
+        exit_row.pack(anchor="w", pady=(6, 0))
+        self.auto_exit_var = tk.BooleanVar(value=True)
+        self.auto_exit_btn = tk.Checkbutton(
+            exit_row, text="登录后自动退出：已开启", variable=self.auto_exit_var,
+            indicatoron=False, command=self._on_auto_exit_toggle,
+            font=("Microsoft YaHei UI", 10), padx=10, pady=3, bd=1,
+            relief="raised", offrelief="raised", selectcolor="#cfe3ff", cursor="hand2",
+        )
+        self.auto_exit_btn.pack(side="left")
+        ttk.Label(exit_row, text="登录成功后").pack(side="left", padx=(10, 0))
+        self.auto_exit_min_var = tk.StringVar(value="1")
+        ttk.Spinbox(
+            exit_row, from_=1, to=1440, width=5, textvariable=self.auto_exit_min_var,
+        ).pack(side="left", padx=4)
+        ttk.Label(exit_row, text="分钟后自动退出程序").pack(side="left")
         row = ttk.Frame(trig)
         row.pack(anchor="w", pady=(4, 0))
         self.periodic_var = tk.BooleanVar()
@@ -343,6 +362,13 @@ class App:
         self.portal_var.set(cfg.get("portal_url", ""))
         self.curl_text.insert("1.0", cfg.get("custom_curl", ""))
         self.auto_start_var.set(bool(cfg.get("auto_on_start", True)))
+        self.auto_exit_var.set(bool(cfg.get("auto_exit_enabled", True)))
+        try:
+            _mins = int(cfg.get("auto_exit_minutes", 1))
+        except Exception:
+            _mins = 1
+        self.auto_exit_min_var.set(str(min(1440, max(1, _mins))))
+        self._update_auto_exit_btn_text()
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
         self.interval_var.set(str(cfg.get("interval_min", 10)))
         self.autostart_var.set(bool(cfg.get("autostart", False)))
@@ -559,6 +585,8 @@ class App:
             dirty = True
         if dirty:
             save_config(self.cfg)
+        if res.ok or res.online:
+            self._schedule_auto_exit()
 
     def _on_tray_action(self, act):
         if act == "show":
@@ -675,6 +703,8 @@ class App:
             self.last_check_ts = time.time()
             self._set_status("● 未登录 / 离线", "#c62828")
             self._append_log("退出登录：%s" % res.message)
+            if self._cancel_auto_exit():
+                self._append_log("已取消原定的自动退出计划")
             if self.periodic_var.get():
                 try:
                     interval = max(1, int(str(self.interval_var.get()).strip()))
@@ -688,6 +718,58 @@ class App:
             self._append_log(res.message)
             if res.online:
                 self._set_status("● 在线", "#1a7f37")
+
+    # ---------- 登录后自动退出 ----------
+    def _update_auto_exit_btn_text(self):
+        enabled = bool(self.auto_exit_var.get())
+        self.auto_exit_btn.configure(text="登录后自动退出：已开启" if enabled else "登录后自动退出：已关闭")
+
+    def _get_auto_exit_minutes(self):
+        try:
+            m = int(str(self.auto_exit_min_var.get()).strip())
+        except Exception:
+            m = 1
+        return min(1440, max(1, m))
+
+    def _cancel_auto_exit(self):
+        if self._auto_exit_job is None:
+            return False
+        try:
+            self.root.after_cancel(self._auto_exit_job)
+        except Exception:
+            pass
+        self._auto_exit_job = None
+        return True
+
+    def _on_auto_exit_toggle(self):
+        enabled = bool(self.auto_exit_var.get())
+        minutes = self._get_auto_exit_minutes()
+        self.auto_exit_min_var.set(str(minutes))
+        self._update_auto_exit_btn_text()
+        self.cfg["auto_exit_enabled"] = enabled
+        self.cfg["auto_exit_minutes"] = minutes
+        save_config(self.cfg)
+        if enabled:
+            self._append_log("登录后自动退出已开启：登录成功后 %d 分钟自动退出程序" % minutes)
+        else:
+            self._cancel_auto_exit()
+            self._append_log("登录后自动退出已关闭")
+
+    def _schedule_auto_exit(self):
+        self._cancel_auto_exit()
+        if not self.auto_exit_var.get():
+            return
+        minutes = self._get_auto_exit_minutes()
+        self.auto_exit_min_var.set(str(minutes))
+        self._auto_exit_job = self.root.after(minutes * 60 * 1000, self._auto_exit_fire)
+        self._append_log(
+            "已设置：%d 分钟后自动退出程序（期间可点击“登录后自动退出”按钮关闭或修改分钟数）" % minutes
+        )
+
+    def _auto_exit_fire(self):
+        self._auto_exit_job = None
+        self._append_log("已到自动退出时间，程序即将退出。")
+        self._quit()
 
     def _on_startup(self):
         if not self.auto_start_var.get():
@@ -782,6 +864,16 @@ class App:
         cfg["auto_on_start"] = bool(self.auto_start_var.get())
         cfg["periodic_enabled"] = bool(self.periodic_var.get())
         cfg["interval_min"] = interval
+        minutes = self._get_auto_exit_minutes()
+        self.auto_exit_min_var.set(str(minutes))
+        cfg["auto_exit_enabled"] = bool(self.auto_exit_var.get())
+        cfg["auto_exit_minutes"] = minutes
+        self._update_auto_exit_btn_text()
+        if not cfg["auto_exit_enabled"]:
+            if self._cancel_auto_exit():
+                self._append_log("已取消原定的自动退出计划")
+        elif self._auto_exit_job is not None:
+            self._schedule_auto_exit()
 
         save_config(cfg)
         self._append_log("设置已保存（配置文件：%s）" % CONFIG_PATH)
@@ -819,6 +911,7 @@ class App:
             self._quit()
 
     def _quit(self):
+        self._cancel_auto_exit()
         try:
             if self.tray is not None:
                 self.tray.stop()
