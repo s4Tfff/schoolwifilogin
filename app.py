@@ -151,8 +151,20 @@ class App:
         self._auto_exit_job = None
 
         root.title("南通职业大学校园网自动登录")
-        root.geometry("700x720")
-        root.minsize(640, 640)
+        scale = 1.0
+        try:
+            scale = max(1.0, min(3.0, root.winfo_fpixels("1i") / 96.0))
+        except Exception:
+            pass
+        sw = max(1, root.winfo_screenwidth())
+        sh = max(1, root.winfo_screenheight())
+        want_w, want_h = int(720 * scale), int(840 * scale)
+        win_w = min(want_w, max(int(420 * scale), sw - int(60 * scale)), sw)
+        win_h = min(want_h, max(int(360 * scale), sh - int(100 * scale)), sh)
+        pos_x = max(0, (sw - win_w) // 2)
+        pos_y = max(0, (sh - win_h) // 3)
+        root.geometry("%dx%d+%d+%d" % (win_w, win_h, pos_x, pos_y))
+        root.minsize(min(int(560 * scale), win_w), min(int(460 * scale), win_h))
         style = ttk.Style()
         try:
             style.theme_use("vista")
@@ -170,10 +182,40 @@ class App:
 
     # ---------- 界面 ----------
     def _build_ui(self):
-        main = ttk.Frame(self.root, padding=12)
+        main = ttk.Frame(self.root, padding=(10, 10, 10, 8))
         main.pack(fill="both", expand=True)
 
-        st = ttk.LabelFrame(main, text="运行状态", padding=10)
+        paned = ttk.Panedwindow(main, orient="vertical")
+        paned.pack(fill="both", expand=True)
+
+        # 上半部分：可滚动的设置区（高 DPI / 小屏幕时内容不会被裁掉）
+        top_holder = ttk.Frame(paned)
+        bg = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        try:
+            _ui_scale = max(1.0, min(3.0, self.root.winfo_fpixels("1i") / 96.0))
+        except Exception:
+            _ui_scale = 1.0
+        self._settings_canvas = tk.Canvas(
+            top_holder, highlightthickness=0, bd=0, bg=bg, height=int(300 * _ui_scale),
+        )
+        vsb = ttk.Scrollbar(top_holder, orient="vertical", command=self._settings_canvas.yview)
+        self._settings_canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        self._settings_canvas.pack(side="left", fill="both", expand=True)
+        self._settings_inner = ttk.Frame(self._settings_canvas)
+        self._canvas_window = self._settings_canvas.create_window(
+            (0, 0), window=self._settings_inner, anchor="nw",
+        )
+        self._wrap_labels = []
+        content = self._settings_inner
+        content.columnconfigure(0, weight=1)
+
+        def wrap_label(parent, text, **kw):
+            lbl = ttk.Label(parent, text=text, wraplength=600, justify="left", **kw)
+            self._wrap_labels.append(lbl)
+            return lbl
+
+        st = ttk.LabelFrame(content, text="运行状态", padding=8)
         st.pack(fill="x")
         st.columnconfigure(0, weight=1)
         self.status_label = tk.Label(
@@ -183,7 +225,7 @@ class App:
         self.last_var = tk.StringVar(value="上次登录：—")
         ttk.Label(st, textvariable=self.last_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
         btns = ttk.Frame(st)
-        btns.grid(row=0, column=1, rowspan=2, sticky="e")
+        btns.grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.detect_btn = ttk.Button(btns, text="检测网络", command=self._detect_network)
         self.detect_btn.pack(side="left", padx=(0, 8))
         self.login_btn = ttk.Button(btns, text="立即登录", command=self._start_login)
@@ -191,14 +233,14 @@ class App:
         self.logout_btn = ttk.Button(btns, text="退出登录", command=self._logout_clicked)
         self.logout_btn.pack(side="left", padx=(8, 0))
 
-        acc = ttk.LabelFrame(main, text="账号设置（密码本）", padding=10)
-        acc.pack(fill="x", pady=(10, 0))
+        acc = ttk.LabelFrame(content, text="账号设置（密码本）", padding=8)
+        acc.pack(fill="x", pady=(6, 0))
         acc.columnconfigure(1, weight=1)
 
         ttk.Label(acc, text="账号本：").grid(row=0, column=0, sticky="w")
         self.account_var = tk.StringVar()
         self.account_combo = ttk.Combobox(
-            acc, textvariable=self.account_var, state="readonly", width=24,
+            acc, textvariable=self.account_var, state="readonly", width=20,
         )
         self.account_combo.grid(row=0, column=1, sticky="ew")
         self.account_combo.bind("<<ComboboxSelected>>", self._on_account_select)
@@ -227,26 +269,26 @@ class App:
         for name, code in SERVICE_OPTIONS:
             rb = tk.Radiobutton(
                 sf, text=name, value=code, variable=self.service_var, indicatoron=False,
-                font=("Microsoft YaHei UI", 10), padx=10, pady=4, bd=1, relief="raised",
+                font=("Microsoft YaHei UI", 10), padx=8, pady=4, bd=1, relief="raised",
                 offrelief="raised", selectcolor="#cfe3ff", cursor="hand2",
             )
-            rb.pack(side="left", padx=(0, 6))
+            rb.pack(side="left", padx=(0, 5))
             self.service_buttons[code] = rb
-        ttk.Label(
+        wrap_label(
             acc,
-            text="仅适用于南通职业大学校园网（nap.ntvu.edu.cn），其他学校未测试。"
-                 "登录方式一般保持“自动识别”即可；自动识别失败时可点选对应运营商。",
-            foreground="#777777", wraplength=640, justify="left",
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            "仅适用于南通职业大学校园网（nap.ntvu.edu.cn），其他学校未测试。"
+            "登录方式一般保持“自动识别”即可；自动识别失败时可点选对应运营商。",
+            foreground="#777777",
+        ).grid(row=4, column=0, columnspan=3, sticky="ew", pady=(6, 0))
 
-        ttk.Label(
-            main,
-            text="小提示：填好账号密码后点“保存账号”可存入密码本；下次在“账号本”下拉框里切换即可登录。",
-            foreground="#777777", wraplength=660, justify="left",
-        ).pack(anchor="w", pady=(6, 0))
+        wrap_label(
+            content,
+            "小提示：填好账号密码后点“保存账号”可存入密码本；下次在“账号本”下拉框里切换即可登录。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
 
-        adv = ttk.LabelFrame(main, text="高级设置（一般无需修改）", padding=10)
-        adv.pack(fill="x", pady=(8, 0))
+        adv = ttk.LabelFrame(content, text="高级设置（一般无需修改）", padding=8)
+        adv.pack(fill="x", pady=(6, 0))
         self.adv_open_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             adv, text="展开高级设置（门户地址 / 自定义 cURL 请求）",
@@ -276,11 +318,11 @@ class App:
         ttk.Label(self.auto_frame, text="门户地址（可选）：").grid(row=0, column=0, sticky="w")
         self.portal_var = tk.StringVar()
         ttk.Entry(self.auto_frame, textvariable=self.portal_var).grid(row=0, column=1, sticky="ew")
-        ttk.Label(
+        wrap_label(
             self.auto_frame,
-            text="留空即自动探测；若自动探测失败，可把浏览器地址栏看到的认证页网址粘贴到这里。",
+            "留空即自动探测；若自动探测失败，可把浏览器地址栏看到的认证页网址粘贴到这里。",
             foreground="#777777",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         self.custom_frame = ttk.Frame(self.mode_container)
         hint = (
@@ -289,12 +331,10 @@ class App:
             "“复制为 cURL (bash)” → 粘贴到下面。\n"
             "请把请求中的真实账号、密码分别替换为 {username} 和 {password}（也可点下方按钮自动替换）。"
         )
-        ttk.Label(
-            self.custom_frame, text=hint, foreground="#555555", wraplength=620, justify="left",
-        ).pack(anchor="w")
+        wrap_label(self.custom_frame, hint, foreground="#555555").pack(anchor="w", fill="x")
         txt_wrap = ttk.Frame(self.custom_frame)
         txt_wrap.pack(fill="x", pady=(6, 0))
-        self.curl_text = tk.Text(txt_wrap, height=7, wrap="char", font=("Consolas", 9))
+        self.curl_text = tk.Text(txt_wrap, height=6, wrap="char", font=("Consolas", 9))
         sb = ttk.Scrollbar(txt_wrap, orient="vertical", command=self.curl_text.yview)
         self.curl_text.configure(yscrollcommand=sb.set)
         self.curl_text.pack(side="left", fill="x", expand=True)
@@ -303,30 +343,30 @@ class App:
             self.custom_frame, text="把账号密码自动替换为占位符", command=self._to_placeholders,
         ).pack(anchor="w", pady=(6, 0))
 
-        trig = ttk.LabelFrame(main, text="触发方式", padding=10)
-        trig.pack(fill="x", pady=(10, 0))
+        trig = ttk.LabelFrame(content, text="触发方式", padding=8)
+        trig.pack(fill="x", pady=(6, 0))
         self.auto_start_var = tk.BooleanVar()
         ttk.Checkbutton(
             trig, text="程序启动时自动检测并登录", variable=self.auto_start_var,
         ).pack(anchor="w")
         exit_row = ttk.Frame(trig)
-        exit_row.pack(anchor="w", pady=(6, 0))
+        exit_row.pack(anchor="w", fill="x", pady=(6, 0))
         self.auto_exit_var = tk.BooleanVar(value=True)
         self.auto_exit_btn = tk.Checkbutton(
             exit_row, text="登录后自动退出：已开启", variable=self.auto_exit_var,
             indicatoron=False, command=self._on_auto_exit_toggle,
-            font=("Microsoft YaHei UI", 10), padx=10, pady=3, bd=1,
+            font=("Microsoft YaHei UI", 10), padx=8, pady=3, bd=1,
             relief="raised", offrelief="raised", selectcolor="#cfe3ff", cursor="hand2",
         )
         self.auto_exit_btn.pack(side="left")
-        ttk.Label(exit_row, text="登录成功后").pack(side="left", padx=(10, 0))
+        ttk.Label(exit_row, text="登录成功后").pack(side="left", padx=(8, 0))
         self.auto_exit_min_var = tk.StringVar(value="1")
         ttk.Spinbox(
             exit_row, from_=1, to=1440, width=5, textvariable=self.auto_exit_min_var,
         ).pack(side="left", padx=4)
         ttk.Label(exit_row, text="分钟后自动退出程序").pack(side="left")
         row = ttk.Frame(trig)
-        row.pack(anchor="w", pady=(4, 0))
+        row.pack(anchor="w", fill="x", pady=(4, 0))
         self.periodic_var = tk.BooleanVar()
         self.interval_var = tk.StringVar(value="10")
         ttk.Checkbutton(row, text="每隔", variable=self.periodic_var).pack(side="left")
@@ -343,17 +383,61 @@ class App:
         ttk.Label(save_row, text="修改后请点击保存", foreground="#777777").pack(side="left", padx=(8, 0))
         ttk.Button(save_row, text="退出程序", command=self._quit).pack(side="right")
 
-        lf = ttk.LabelFrame(main, text="运行日志", padding=10)
-        lf.pack(fill="both", expand=True, pady=(10, 0))
+        wrap_label(
+            content,
+            "关闭窗口会最小化到右下角系统托盘继续运行；右键托盘图标可“立即登录”“退出登录”或“退出程序”。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        # 下半部分：运行日志
+        lf = ttk.LabelFrame(paned, text="运行日志", padding=(8, 4))
         self.log_text = scrolledtext.ScrolledText(
-            lf, height=10, state="disabled", wrap="word", font=("Consolas", 9),
+            lf, height=4, state="disabled", wrap="word", font=("Consolas", 9),
         )
         self.log_text.pack(fill="both", expand=True)
-        ttk.Label(
-            main,
-            text="关闭窗口会最小化到右下角系统托盘继续运行；右键托盘图标可“立即登录”或“退出程序”。",
-            foreground="#777777",
-        ).pack(anchor="w", pady=(6, 0))
+
+        paned.add(top_holder, weight=10)
+        paned.add(lf, weight=1)
+
+        self._settings_inner.bind("<Configure>", self._on_settings_inner_configure)
+        self._settings_canvas.bind("<Configure>", self._on_settings_canvas_configure)
+        self.root.bind_all("<MouseWheel>", self._on_settings_mousewheel)
+
+    def _on_settings_inner_configure(self, event=None):
+        try:
+            self._settings_canvas.configure(scrollregion=self._settings_canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _on_settings_canvas_configure(self, event):
+        try:
+            self._settings_canvas.itemconfigure(self._canvas_window, width=event.width)
+            wrap_w = max(160, event.width - 28)
+            for lbl in self._wrap_labels:
+                try:
+                    lbl.configure(wraplength=wrap_w)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _on_settings_mousewheel(self, event):
+        try:
+            widget = event.widget
+            if isinstance(widget, (tk.Text, ttk.Combobox, ttk.Spinbox)):
+                return
+            cx = self._settings_canvas.winfo_rootx()
+            cy = self._settings_canvas.winfo_rooty()
+            if not (cx <= event.x_root <= cx + self._settings_canvas.winfo_width()
+                    and cy <= event.y_root <= cy + self._settings_canvas.winfo_height()):
+                return
+            if self._settings_inner.winfo_reqheight() <= self._settings_canvas.winfo_height():
+                return
+            step = int(-event.delta / 120)
+            if step:
+                self._settings_canvas.yview_scroll(step, "units")
+        except Exception:
+            pass
 
     def _load_into_ui(self):
         cfg = self.cfg
@@ -923,11 +1007,23 @@ class App:
             pass
 
 
+def _enable_dpi_awareness():
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    _enable_dpi_awareness()
     root = tk.Tk()
     App(root)
     root.mainloop()
