@@ -26,7 +26,7 @@ APP_DIR = (
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "CampusNetAutoLogin"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 GITHUB_REPO = "s4Tfff/schoolwifilogin"
 GITHUB_RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
 GITHUB_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
@@ -170,6 +170,7 @@ class App:
         self._update_latest_url = ""
         self._star_check_running = False
         self._nat_running = False
+        self._quality_running = False
         self._about_win = None
 
         root.title("南通职业大学校园网自动登录")
@@ -903,7 +904,7 @@ class App:
         ttk.Button(crow, text="执行", command=self._console_submit).pack(side="left", padx=(6, 0))
         tools_wrap(
             con,
-            "命令：help / status / detect / login / logout / nat / update / stars / about / guide / tools / clear / quit",
+            "命令：help / status / detect / login / logout / nat / quality / update / stars / about / guide / tools / clear / quit",
             foreground="#777777",
         ).pack(anchor="w", fill="x", pady=(4, 0))
 
@@ -916,6 +917,22 @@ class App:
         tools_wrap(
             natf,
             "通过公共 STUN 服务器简测公网映射端口，判断对称/非对称 NAT；无需自建服务器。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        qf = ttk.LabelFrame(self._tools_inner, text="网络质量检测", padding=6)
+        qf.pack(fill="x", pady=(6, 0))
+        self.quality_status_var = tk.StringVar(value="尚未检测")
+        tools_var_label(qf, self.quality_status_var).pack(anchor="w", fill="x")
+        self.quality_result_var = tk.StringVar(value="")
+        tools_var_label(qf, self.quality_result_var).pack(anchor="w", fill="x", pady=(4, 0))
+        self.quality_btn = ttk.Button(
+            qf, text="检测网络质量", command=self._start_quality_check,
+        )
+        self.quality_btn.pack(anchor="w", pady=(6, 0))
+        tools_wrap(
+            qf,
+            "一键测试下载/上传速度、主流网站响应和常见游戏服务延迟；测速会消耗约 10 MB 流量，使用公共节点，无需自建服务器。",
             foreground="#777777",
         ).pack(anchor="w", fill="x", pady=(4, 0))
 
@@ -1067,6 +1084,7 @@ class App:
                 "login：立即登录\n"
                 "logout：退出登录\n"
                 "nat：NAT 类型检测\n"
+                "quality：网络质量检测（测速/网站/游戏延迟）\n"
                 "update：检查 GitHub 更新\n"
                 "stars：刷新 GitHub Star 数\n"
                 "about：打开关于窗口\n"
@@ -1101,6 +1119,8 @@ class App:
             self._logout_clicked()
         elif cmd == "nat":
             self._start_nat_check()
+        elif cmd == "quality":
+            self._start_quality_check()
         elif cmd == "update":
             self._check_updates(manual=True)
         elif cmd == "stars":
@@ -1159,6 +1179,75 @@ class App:
         if errors:
             self._append_log("NAT 检测告警：%s" % "；".join(errors[:3]))
             self._console_write("NAT 检测告警：%s" % "；".join(errors[:3]))
+
+    def _start_quality_check(self):
+        if self._quality_running:
+            self._console_write("网络质量检测正在进行中，请稍候...")
+            return
+        self._quality_running = True
+        self.quality_btn.configure(state="disabled")
+        self.quality_result_var.set("")
+        self.quality_status_var.set("检测中：正在测试网站、游戏延迟与测速...")
+        self._append_log("开始网络质量检测（测速 + 网站/游戏延迟）...")
+        self._console_write("开始检测网络质量，请稍候...")
+
+        def worker():
+            try:
+                res = nettools.detect_quality(log=lambda msg: self.ui_q.put(("log", msg)))
+            except Exception as exc:
+                res = {"ok": False, "error": "检测异常：%s" % exc}
+            self.ui_q.put(("quality_result", res))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _format_quality_result(self, res):
+        def fmt_item(item):
+            if item.get("ok"):
+                return "%d ms" % int(round(item.get("ms", 0)))
+            return "失败"
+
+        speed = res.get("speed") or {}
+        dl = speed.get("download_mbps")
+        ul = speed.get("upload_mbps")
+        lines = [
+            "下载：%s    上传：%s" % (
+                ("%.1f Mbps" % dl) if dl is not None else "失败",
+                ("%.1f Mbps" % ul) if ul is not None else "失败",
+            )
+        ]
+        sites = res.get("sites") or []
+        if sites:
+            lines.append("网站：" + " · ".join(
+                "%s %s" % (s.get("name", "?"), fmt_item(s)) for s in sites
+            ))
+        games = res.get("games") or []
+        if games:
+            lines.append("游戏：" + " · ".join(
+                "%s %s" % (g.get("name", "?"), fmt_item(g)) for g in games
+            ))
+        return "\n".join(lines)
+
+    def _on_quality_result(self, res):
+        self._quality_running = False
+        self.quality_btn.configure(state="normal")
+        if not res.get("ok"):
+            detail = res.get("error") or "所有检测项目均失败，请检查网络连接后重试。"
+            self.quality_status_var.set("检测失败")
+            self.quality_result_var.set(detail)
+            self._append_log("网络质量检测失败：%s" % detail)
+            self._console_write("网络质量检测失败：%s" % detail)
+            return
+        summary = self._format_quality_result(res)
+        self.quality_status_var.set("检测完成")
+        self.quality_result_var.set(summary)
+        full = "网络质量检测结果：\n%s" % summary
+        self._append_log(full)
+        self._console_write(full)
+        errors = (res.get("speed") or {}).get("errors") or []
+        if errors:
+            msg = "网络质量检测告警：%s" % "；".join(errors[:2])
+            self._append_log(msg)
+            self._console_write(msg)
 
     def _version_tuple(self, value):
         raw = str(value or "").strip().lower()
@@ -1364,7 +1453,7 @@ class App:
         wrap = max(220, w - 48)
         body = (
             "功能：校园网自动登录、退出登录、密码本、首次使用引导、系统托盘常驻、"
-            "登录后自动退出、命令行控制台、NAT 简测、GitHub 更新与 Star 检测。\n"
+            "登录后自动退出、命令行控制台、NAT 简测、网络质量检测、GitHub 更新与 Star 检测。\n"
             "账号密码使用 Windows DPAPI 加密保存在本机；更新检测使用 GitHub 公开 Releases，无需自建服务器。\n"
             "开源仓库：https://github.com/s4Tfff/schoolwifilogin\n"
             "许可证：MIT\n"
@@ -1536,6 +1625,8 @@ class App:
                     self._on_netcheck(payload)
                 elif kind == "nat_result":
                     self._on_nat_result(payload)
+                elif kind == "quality_result":
+                    self._on_quality_result(payload)
                 elif kind == "update_result":
                     self._on_update_result(payload)
                 elif kind == "star_result":
