@@ -8,10 +8,13 @@ import threading
 import time
 import tkinter as tk
 import urllib.parse
+import urllib.request
+import webbrowser
 import winreg
 from datetime import datetime
 from tkinter import messagebox, scrolledtext, ttk
 
+import nettools
 import portal
 import security
 
@@ -23,6 +26,10 @@ APP_DIR = (
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "CampusNetAutoLogin"
+APP_VERSION = "1.4.0"
+GITHUB_REPO = "s4Tfff/schoolwifilogin"
+GITHUB_RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
+GITHUB_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
 
 DEFAULTS = {
     "username": "",
@@ -42,6 +49,7 @@ DEFAULTS = {
     "autostart": False,
     "last_portal": "",
     "onboarding_done": False,
+    "update_check_enabled": True,
 }
 
 SERVICE_OPTIONS = [
@@ -154,6 +162,13 @@ class App:
         self._detecting = False
         self._auto_exit_job = None
         self._onboarding_win = None
+        self._tools_open = False
+        self._tools_panel_width = 0
+        self._pre_tools_geometry = None
+        self._update_check_running = False
+        self._update_latest_url = ""
+        self._nat_running = False
+        self._about_win = None
 
         root.title("南通职业大学校园网自动登录")
         scale = 1.0
@@ -170,7 +185,9 @@ class App:
         pos_x = max(0, (sw - win_w) // 2)
         pos_y = max(0, (sh - win_h) // 3)
         root.geometry("%dx%d+%d+%d" % (win_w, win_h, pos_x, pos_y))
-        root.minsize(min(int(560 * scale), win_w), min(int(460 * scale), win_h))
+        self._base_min_width = min(int(560 * scale), win_w)
+        self._base_min_height = min(int(460 * scale), win_h)
+        root.minsize(self._base_min_width, self._base_min_height)
         style = ttk.Style()
         try:
             style.theme_use("vista")
@@ -185,6 +202,7 @@ class App:
         root.after(300, self._maybe_show_onboarding)
         root.after(600, self._on_startup)
         root.after(1000, self._tick)
+        root.after(6000, self._auto_check_updates)
         self._append_log("程序已就绪。仅适用于南通职业大学校园网（nap.ntvu.edu.cn）；账号密码仅保存在本机（经 Windows 加密存储）。")
 
     # ---------- 界面 ----------
@@ -192,8 +210,11 @@ class App:
         main = ttk.Frame(self.root, padding=(10, 10, 10, 8))
         main.pack(fill="both", expand=True)
 
-        paned = ttk.Panedwindow(main, orient="vertical")
-        paned.pack(fill="both", expand=True)
+        self._layout = ttk.Frame(main)
+        self._layout.pack(fill="both", expand=True)
+        paned = ttk.Panedwindow(self._layout, orient="vertical")
+        paned.pack(side="left", fill="both", expand=True)
+        self._paned = paned
 
         # 上半部分：可滚动的设置区（高 DPI / 小屏幕时内容不会被裁掉）
         top_holder = ttk.Frame(paned)
@@ -231,8 +252,12 @@ class App:
         self.status_label.grid(row=0, column=0, sticky="w")
         self.last_var = tk.StringVar(value="上次登录：—")
         ttk.Label(st, textvariable=self.last_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.tools_toggle_btn = ttk.Button(
+            st, text="工具面板 ▸", command=self._toggle_tools,
+        )
+        self.tools_toggle_btn.grid(row=0, column=1, rowspan=2, sticky="e")
         btns = ttk.Frame(st)
-        btns.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        btns.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.detect_btn = ttk.Button(btns, text="检测网络", command=self._detect_network)
         self.detect_btn.pack(side="left", padx=(0, 8))
         self.login_btn = ttk.Button(btns, text="立即登录", command=self._start_login)
@@ -411,6 +436,7 @@ class App:
         self._settings_inner.bind("<Configure>", self._on_settings_inner_configure)
         self._settings_canvas.bind("<Configure>", self._on_settings_canvas_configure)
         self.root.bind_all("<MouseWheel>", self._on_settings_mousewheel)
+        self._build_tools_panel()
 
     def _on_settings_inner_configure(self, event=None):
         try:
@@ -435,6 +461,16 @@ class App:
             widget = event.widget
             if isinstance(widget, (tk.Text, ttk.Combobox, ttk.Spinbox)):
                 return
+            if self._tools_open and hasattr(self, "_tools_canvas"):
+                tx = self._tools_canvas.winfo_rootx()
+                ty = self._tools_canvas.winfo_rooty()
+                if (tx <= event.x_root <= tx + self._tools_canvas.winfo_width()
+                        and ty <= event.y_root <= ty + self._tools_canvas.winfo_height()):
+                    if self._tools_inner.winfo_reqheight() > self._tools_canvas.winfo_height():
+                        step = int(-event.delta / 120)
+                        if step:
+                            self._tools_canvas.yview_scroll(step, "units")
+                    return
             cx = self._settings_canvas.winfo_rootx()
             cy = self._settings_canvas.winfo_rooty()
             if not (cx <= event.x_root <= cx + self._settings_canvas.winfo_width()
@@ -465,6 +501,7 @@ class App:
         self.periodic_var.set(bool(cfg.get("periodic_enabled", False)))
         self.interval_var.set(str(cfg.get("interval_min", 10)))
         self.autostart_var.set(bool(cfg.get("autostart", False)))
+        self.update_check_var.set(bool(cfg.get("update_check_enabled", True)))
         self.user_var.set(cfg.get("username", ""))
         self.password = security.unprotect(cfg.get("password_enc", ""))
         self.pwd_var.set(self.password)
@@ -811,6 +848,493 @@ class App:
         if login_now:
             self._start_login(interactive=False)
 
+    # ---------- 工具面板 ----------
+    def _build_tools_panel(self):
+        scale = self._scale
+        panel_w = int(318 * scale)
+        self._tools_panel_width = panel_w
+        holder = ttk.Frame(self._layout, width=panel_w)
+        holder.pack_propagate(False)
+        self._tools_panel = holder
+
+        lf = ttk.LabelFrame(holder, text="工具面板", padding=(8, 6))
+        lf.pack(fill="both", expand=True)
+        bg = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        self._tools_canvas = tk.Canvas(
+            lf, highlightthickness=0, bd=0, bg=bg, width=max(180, panel_w - 28),
+        )
+        vsb = ttk.Scrollbar(lf, orient="vertical", command=self._tools_canvas.yview)
+        self._tools_canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        self._tools_canvas.pack(side="left", fill="both", expand=True)
+
+        self._tools_inner = ttk.Frame(self._tools_canvas)
+        self._tools_canvas_window = self._tools_canvas.create_window(
+            (0, 0), window=self._tools_inner, anchor="nw", width=max(180, panel_w - 28),
+        )
+        self._tools_wrap_labels = []
+        wrap_w = max(160, panel_w - 52)
+
+        def tools_wrap(parent, text, **kw):
+            lbl = ttk.Label(parent, text=text, wraplength=wrap_w, justify="left", **kw)
+            self._tools_wrap_labels.append(lbl)
+            return lbl
+
+        def tools_var_label(parent, var):
+            lbl = ttk.Label(parent, textvariable=var, wraplength=wrap_w, justify="left")
+            self._tools_wrap_labels.append(lbl)
+            return lbl
+
+        con = ttk.LabelFrame(self._tools_inner, text="命令行控制台", padding=6)
+        con.pack(fill="x")
+        self.console_text = scrolledtext.ScrolledText(
+            con, width=1, height=7, state="disabled", wrap="word", font=("Consolas", 9),
+        )
+        self.console_text.pack(fill="x", expand=True)
+        crow = ttk.Frame(con)
+        crow.pack(fill="x", pady=(6, 0))
+        self.console_input_var = tk.StringVar()
+        self.console_input = ttk.Entry(crow, textvariable=self.console_input_var)
+        self.console_input.pack(side="left", fill="x", expand=True)
+        self.console_input.bind("<Return>", self._console_submit)
+        ttk.Button(crow, text="执行", command=self._console_submit).pack(side="left", padx=(6, 0))
+        tools_wrap(
+            con,
+            "命令：help / status / detect / login / logout / nat / update / about / guide / tools / clear / quit",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        natf = ttk.LabelFrame(self._tools_inner, text="NAT 类型检测", padding=6)
+        natf.pack(fill="x", pady=(6, 0))
+        self.nat_status_var = tk.StringVar(value="尚未检测")
+        tools_var_label(natf, self.nat_status_var).pack(anchor="w", fill="x")
+        self.nat_btn = ttk.Button(natf, text="检测 NAT 类型", command=self._start_nat_check)
+        self.nat_btn.pack(anchor="w", pady=(6, 0))
+        tools_wrap(
+            natf,
+            "通过公共 STUN 服务器简测公网映射端口，判断对称/非对称 NAT；无需自建服务器。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        upd = ttk.LabelFrame(self._tools_inner, text="GitHub 更新", padding=6)
+        upd.pack(fill="x", pady=(6, 0))
+        self.update_check_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            upd, text="启动后自动检测 GitHub 更新", variable=self.update_check_var,
+            command=self._on_update_check_toggle,
+        ).pack(anchor="w")
+        self.update_status_var = tk.StringVar(value="尚未检测")
+        tools_var_label(upd, self.update_status_var).pack(anchor="w", fill="x", pady=(4, 0))
+        urow = ttk.Frame(upd)
+        urow.pack(fill="x", pady=(6, 0))
+        ttk.Button(
+            urow, text="立即检测", command=lambda: self._check_updates(manual=True),
+        ).pack(side="left")
+        self.update_link_btn = ttk.Button(
+            urow, text="打开下载页", command=self._open_update_page, state="disabled",
+        )
+        self.update_link_btn.pack(side="left", padx=(6, 0))
+        tools_wrap(
+            upd,
+            "从 GitHub Releases 获取最新版本，无需自建服务器；取消上方勾选即可关闭自动检测。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        abt = ttk.LabelFrame(self._tools_inner, text="关于软件", padding=6)
+        abt.pack(fill="x", pady=(6, 0))
+        ttk.Button(abt, text="打开关于窗口", command=self._show_about).pack(anchor="w")
+        tools_wrap(
+            abt,
+            "查看当前版本、功能说明和开源仓库链接。",
+            foreground="#777777",
+        ).pack(anchor="w", fill="x", pady=(4, 0))
+
+        self._tools_inner.bind("<Configure>", self._on_tools_inner_configure)
+        self._tools_canvas.bind("<Configure>", self._on_tools_canvas_configure)
+        self._console_write("工具面板已就绪。输入 help 查看可用命令。")
+
+    def _on_tools_inner_configure(self, event=None):
+        try:
+            self._tools_canvas.configure(scrollregion=self._tools_canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _on_tools_canvas_configure(self, event):
+        try:
+            self._tools_canvas.itemconfigure(self._tools_canvas_window, width=event.width)
+            wrap_w = max(150, event.width - 24)
+            for lbl in self._tools_wrap_labels:
+                try:
+                    lbl.configure(wraplength=wrap_w)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _toggle_tools(self):
+        if self._tools_open:
+            self._close_tools_panel()
+        else:
+            self._open_tools_panel()
+
+    def _open_tools_panel(self):
+        if self._tools_open:
+            return
+        self._tools_open = True
+        self._tools_panel.pack(side="right", fill="y", padx=(8, 0))
+        self.tools_toggle_btn.configure(text="◂ 收起工具")
+        try:
+            scale = self._scale
+            x = max(0, self.root.winfo_x())
+            y = max(0, self.root.winfo_y())
+            w = max(1, self.root.winfo_width())
+            h = max(1, self.root.winfo_height())
+            sw = max(1, self.root.winfo_screenwidth())
+            margin = int(20 * scale)
+            add = self._tools_panel_width + int(8 * scale)
+            min_w = min(self._base_min_width + add, sw - margin, sw)
+            self.root.minsize(min_w, self._base_min_height)
+            new_w = min(max(w, min_w, w + add), sw - margin, sw)
+            new_x = max(0, min(x, sw - margin - new_w))
+            if new_w > w or new_x != x:
+                self._pre_tools_geometry = (w, h, x, y)
+                self.root.geometry("%dx%d+%d+%d" % (new_w, h, new_x, y))
+        except Exception:
+            pass
+        try:
+            self._tools_canvas.update_idletasks()
+            self.console_input.focus_set()
+        except Exception:
+            pass
+
+    def _close_tools_panel(self):
+        if not self._tools_open:
+            return
+        self._tools_open = False
+        try:
+            self._tools_panel.pack_forget()
+            self.root.minsize(self._base_min_width, self._base_min_height)
+        except Exception:
+            pass
+        self.tools_toggle_btn.configure(text="工具面板 ▸")
+        if self._pre_tools_geometry:
+            w, h, x, y = self._pre_tools_geometry
+            self._pre_tools_geometry = None
+            try:
+                scale = self._scale
+                sw = max(1, self.root.winfo_screenwidth())
+                x = max(0, min(x, sw - int(20 * scale) - w))
+                self.root.geometry("%dx%d+%d+%d" % (w, h, x, y))
+            except Exception:
+                pass
+
+    def _console_write(self, text):
+        if not hasattr(self, "console_text"):
+            return
+        try:
+            self.console_text.configure(state="normal")
+            self.console_text.insert("end", (text or "").rstrip() + "\n")
+            lines = int(self.console_text.index("end-1c").split(".")[0])
+            if lines > 500:
+                self.console_text.delete("1.0", "100.0")
+            self.console_text.see("end")
+            self.console_text.configure(state="disabled")
+        except Exception:
+            pass
+
+    def _console_submit(self, event=None):
+        cmd = self.console_input_var.get().strip()
+        self.console_input_var.set("")
+        if cmd:
+            self._console_write("> " + cmd)
+            self._console_run(cmd)
+        return "break"
+
+    def _console_run(self, line):
+        parts = line.split()
+        cmd = parts[0].lower() if parts else ""
+        if cmd in ("help", "?"):
+            self._console_write(
+                "可用命令：\n"
+                "help：查看帮助\n"
+                "status：查看当前状态\n"
+                "detect：检测网络\n"
+                "login：立即登录\n"
+                "logout：退出登录\n"
+                "nat：NAT 类型检测\n"
+                "update：检查 GitHub 更新\n"
+                "about：打开关于窗口\n"
+                "guide：打开使用引导\n"
+                "tools：展开或收起工具面板\n"
+                "clear：清空控制台\n"
+                "quit：退出程序"
+            )
+        elif cmd == "clear":
+            try:
+                self.console_text.configure(state="normal")
+                self.console_text.delete("1.0", "end")
+                self.console_text.configure(state="disabled")
+            except Exception:
+                pass
+        elif cmd == "status":
+            acct = self.user_var.get().strip() or "(未填写)"
+            auto_exit = "已开启（%s 分钟）" % self.auto_exit_min_var.get() if self.auto_exit_var.get() else "已关闭"
+            update = "已开启" if self.update_check_var.get() else "已关闭"
+            self._console_write(
+                "版本：v%s\n状态：%s\n账号：%s\n上次操作：%s\n登录后自动退出：%s\n更新检测：%s"
+                % (APP_VERSION, self.status_label.cget("text"), acct, self.last_var.get(), auto_exit, update)
+            )
+        elif cmd == "detect":
+            self._console_write("开始检测网络，结果会显示在运行日志和状态区。")
+            self._detect_network()
+        elif cmd == "login":
+            self._console_write("开始登录校园网...")
+            self._start_login(interactive=False)
+        elif cmd == "logout":
+            self._console_write("正在发起退出登录确认...")
+            self._logout_clicked()
+        elif cmd == "nat":
+            self._start_nat_check()
+        elif cmd == "update":
+            self._check_updates(manual=True)
+        elif cmd == "about":
+            self._show_about()
+        elif cmd == "guide":
+            self._open_onboarding()
+        elif cmd == "tools":
+            self._toggle_tools()
+        elif cmd in ("quit", "exit"):
+            self._quit()
+        else:
+            self._console_write("未知命令：%s\n输入 help 查看可用命令。" % cmd)
+
+    def _start_nat_check(self):
+        if self._nat_running:
+            self._console_write("NAT 检测正在进行中，请稍候...")
+            return
+        self._nat_running = True
+        self.nat_btn.configure(state="disabled")
+        self.nat_status_var.set("检测中：正在查询公共 STUN 服务器...")
+        self._append_log("开始 NAT 类型检测（公共 STUN）...")
+        self._console_write("开始 NAT 类型检测，请稍候...")
+
+        def worker():
+            try:
+                res = nettools.detect_nat(log=lambda msg: self.ui_q.put(("log", msg)))
+            except Exception as exc:
+                res = {"ok": False, "kind": "检测失败", "detail": "NAT 检测异常：%s" % exc, "mappings": [], "errors": []}
+            self.ui_q.put(("nat_result", res))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_nat_result(self, res):
+        self._nat_running = False
+        self.nat_btn.configure(state="normal")
+        if res.get("ok"):
+            kind = res.get("kind", "未知")
+            ip = res.get("public_ip", "")
+            port = res.get("public_port", "")
+            local = res.get("local_ip", "")
+            count = res.get("mapping_count", 0)
+            text = "类型：%s\n公网映射：%s:%s\n本地地址：%s\nSTUN 样本：%d 个" % (kind, ip, port, local, count)
+            self.nat_status_var.set(text)
+            full = "NAT 简测：%s\n%s\n%s" % (kind, text, res.get("detail", ""))
+            self._append_log(full)
+            self._console_write(full)
+        else:
+            msg = res.get("kind", "检测失败")
+            detail = res.get("detail", "")
+            self.nat_status_var.set("检测失败：%s\n%s" % (msg, detail))
+            self._append_log("NAT 简测失败：%s %s" % (msg, detail))
+            self._console_write("NAT 简测失败：%s\n%s" % (msg, detail))
+        errors = res.get("errors") or []
+        if errors:
+            self._append_log("NAT 检测告警：%s" % "；".join(errors[:3]))
+            self._console_write("NAT 检测告警：%s" % "；".join(errors[:3]))
+
+    def _version_tuple(self, value):
+        raw = str(value or "").strip().lower()
+        if raw.startswith("v"):
+            raw = raw[1:]
+        raw = raw.split("-", 1)[0].split("+", 1)[0]
+        parts = []
+        for piece in raw.split("."):
+            m = re.match(r"\d+", piece)
+            parts.append(int(m.group()) if m else 0)
+        while len(parts) < 3:
+            parts.append(0)
+        return tuple(parts[:3])
+
+    def _auto_check_updates(self):
+        if self._onboarding_win is not None:
+            try:
+                self.root.after(5000, self._auto_check_updates)
+            except Exception:
+                pass
+            return
+        if not self.update_check_var.get():
+            self.update_status_var.set("自动更新检测已关闭")
+            return
+        self._check_updates(manual=False)
+
+    def _on_update_check_toggle(self):
+        enabled = bool(self.update_check_var.get())
+        self.cfg["update_check_enabled"] = enabled
+        save_config(self.cfg)
+        if enabled:
+            self._append_log("GitHub 自动更新检测已开启")
+            self._console_write("GitHub 自动更新检测已开启")
+        else:
+            self.update_status_var.set("自动更新检测已关闭")
+            self._append_log("GitHub 自动更新检测已关闭")
+            self._console_write("GitHub 自动更新检测已关闭")
+
+    def _check_updates(self, manual=True):
+        if self._update_check_running:
+            if manual:
+                self._append_log("更新检测正在进行中，请稍候...")
+            return
+        self._update_check_running = True
+        self.update_status_var.set("正在检测 GitHub 更新...")
+        if manual:
+            self._console_write("开始检测 GitHub 更新...")
+
+        def worker():
+            try:
+                request = urllib.request.Request(
+                    GITHUB_LATEST_API,
+                    headers={
+                        "User-Agent": "%s/%s" % (APP_NAME, APP_VERSION),
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+                with urllib.request.urlopen(request, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                tag = str(data.get("tag_name") or "").strip()
+                url = str(data.get("html_url") or GITHUB_RELEASES_URL).strip()
+                name = str(data.get("name") or tag or "").strip()
+                if tag and self._version_tuple(tag) > self._version_tuple(APP_VERSION):
+                    payload = {"kind": "available", "latest": tag, "url": url, "name": name, "manual": manual}
+                else:
+                    payload = {"kind": "latest", "latest": tag or "未知", "url": url, "manual": manual}
+            except Exception as exc:
+                payload = {"kind": "error", "manual": manual, "error": str(exc)[:300]}
+            self.ui_q.put(("update_result", payload))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_result(self, payload):
+        self._update_check_running = False
+        kind = payload.get("kind")
+        manual = bool(payload.get("manual"))
+        if kind == "available":
+            tag = payload.get("latest", "")
+            self._update_latest_url = payload.get("url", GITHUB_RELEASES_URL)
+            text = "发现新版本 %s（当前 v%s）" % (tag, APP_VERSION)
+            self.update_status_var.set(text)
+            self.update_link_btn.configure(state="normal")
+            self._append_log(text)
+            self._console_write(text)
+            if messagebox.askyesno("发现新版本", "%s\n\n是否打开下载页面？" % text, parent=self.root):
+                self._open_update_page()
+        elif kind == "latest":
+            latest = payload.get("latest", "")
+            if latest and self._version_tuple(latest) == self._version_tuple(APP_VERSION):
+                text = "已是最新版本：v%s" % APP_VERSION
+            elif latest:
+                text = "GitHub 最新：%s；当前：v%s（本地版本更新）" % (latest, APP_VERSION)
+            else:
+                text = "已连接 GitHub，但未能读取版本标签"
+            self._update_latest_url = payload.get("url", GITHUB_RELEASES_URL)
+            self.update_status_var.set(text)
+            self.update_link_btn.configure(state="normal")
+            self._append_log(text)
+            self._console_write(text)
+            if manual:
+                messagebox.showinfo("更新检测", text, parent=self.root)
+        else:
+            text = "更新检测失败：%s" % payload.get("error", "未知错误")
+            self.update_status_var.set(text)
+            self._append_log(text)
+            self._console_write(text)
+            if manual:
+                messagebox.showwarning("更新检测失败", text, parent=self.root)
+
+    def _open_update_page(self):
+        url = self._update_latest_url or GITHUB_RELEASES_URL
+        try:
+            webbrowser.open(url)
+            self._append_log("已在系统浏览器中打开：%s" % url)
+        except Exception as exc:
+            self._append_log("打开下载页失败：%s" % exc)
+            messagebox.showerror("错误", "无法打开浏览器：%s" % exc, parent=self.root)
+
+    def _show_about(self):
+        if self._about_win is not None:
+            try:
+                if self._about_win.winfo_exists():
+                    self._about_win.deiconify()
+                    self._about_win.lift()
+                    self._about_win.focus_force()
+                    return
+            except Exception:
+                pass
+            self._about_win = None
+        scale = self._scale
+        sw = max(1, self.root.winfo_screenwidth())
+        sh = max(1, self.root.winfo_screenheight())
+        w = min(int(540 * scale), max(int(360 * scale), sw - int(80 * scale)), sw)
+        h = min(int(390 * scale), max(int(260 * scale), sh - int(120 * scale)), sh)
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 3)
+        win = tk.Toplevel(self.root)
+        self._about_win = win
+        win.title("关于软件")
+        win.geometry("%dx%d+%d+%d" % (w, h, x, y))
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        def close():
+            self._about_win = None
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        box = ttk.Frame(win, padding=(18, 16, 18, 12))
+        box.pack(fill="both", expand=True)
+        tk.Label(
+            box, text="南通职业大学校园网自动登录",
+            font=("Microsoft YaHei UI", 15, "bold"), anchor="w",
+        ).pack(anchor="w")
+        ttk.Label(box, text="版本：v%s" % APP_VERSION).pack(anchor="w", pady=(6, 0))
+        wrap = max(220, w - 48)
+        body = (
+            "功能：校园网自动登录、退出登录、密码本、首次使用引导、系统托盘常驻、"
+            "登录后自动退出、命令行控制台、NAT 简测、GitHub 更新检测。\n"
+            "账号密码使用 Windows DPAPI 加密保存在本机；更新检测使用 GitHub 公开 Releases，无需自建服务器。\n"
+            "开源仓库：https://github.com/s4Tfff/schoolwifilogin\n"
+            "许可证：MIT\n"
+            "注意：本工具仅供登录本人账号及已获授权的校园网使用。"
+        )
+        ttk.Label(box, text=body, wraplength=wrap, justify="left", foreground="#333333").pack(anchor="w", fill="x", pady=(10, 0))
+        btns = ttk.Frame(box)
+        btns.pack(anchor="w", pady=(14, 0))
+        ttk.Button(btns, text="打开 GitHub 仓库", command=lambda: webbrowser.open("https://github.com/%s" % GITHUB_REPO)).pack(side="left")
+        ttk.Button(btns, text="关闭", command=close).pack(side="left", padx=(8, 0))
+        try:
+            win.update_idletasks()
+            win.grab_set()
+            win.focus_force()
+        except Exception:
+            pass
+
     def _to_placeholders(self):
         text = self.curl_text.get("1.0", "end").strip()
         if not text:
@@ -963,6 +1487,10 @@ class App:
                     self._on_logout_result(payload)
                 elif kind == "netcheck":
                     self._on_netcheck(payload)
+                elif kind == "nat_result":
+                    self._on_nat_result(payload)
+                elif kind == "update_result":
+                    self._on_update_result(payload)
                 elif kind == "tray":
                     self._on_tray_action(payload)
         except queue.Empty:
@@ -1285,6 +1813,7 @@ class App:
         self.auto_exit_min_var.set(str(minutes))
         cfg["auto_exit_enabled"] = bool(self.auto_exit_var.get())
         cfg["auto_exit_minutes"] = minutes
+        cfg["update_check_enabled"] = bool(self.update_check_var.get())
         self._update_auto_exit_btn_text()
         if not cfg["auto_exit_enabled"]:
             if self._cancel_auto_exit():
