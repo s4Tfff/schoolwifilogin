@@ -26,10 +26,11 @@ APP_DIR = (
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "CampusNetAutoLogin"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 GITHUB_REPO = "s4Tfff/schoolwifilogin"
 GITHUB_RELEASES_URL = "https://github.com/%s/releases" % GITHUB_REPO
 GITHUB_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+GITHUB_REPO_API = "https://api.github.com/repos/%s" % GITHUB_REPO
 
 DEFAULTS = {
     "username": "",
@@ -167,6 +168,7 @@ class App:
         self._pre_tools_geometry = None
         self._update_check_running = False
         self._update_latest_url = ""
+        self._star_check_running = False
         self._nat_running = False
         self._about_win = None
 
@@ -203,6 +205,7 @@ class App:
         root.after(600, self._on_startup)
         root.after(1000, self._tick)
         root.after(6000, self._auto_check_updates)
+        root.after(6500, self._check_stars)
         self._append_log("程序已就绪。仅适用于南通职业大学校园网（nap.ntvu.edu.cn）；账号密码仅保存在本机（经 Windows 加密存储）。")
 
     # ---------- 界面 ----------
@@ -900,7 +903,7 @@ class App:
         ttk.Button(crow, text="执行", command=self._console_submit).pack(side="left", padx=(6, 0))
         tools_wrap(
             con,
-            "命令：help / status / detect / login / logout / nat / update / about / guide / tools / clear / quit",
+            "命令：help / status / detect / login / logout / nat / update / stars / about / guide / tools / clear / quit",
             foreground="#777777",
         ).pack(anchor="w", fill="x", pady=(4, 0))
 
@@ -925,6 +928,8 @@ class App:
         ).pack(anchor="w")
         self.update_status_var = tk.StringVar(value="尚未检测")
         tools_var_label(upd, self.update_status_var).pack(anchor="w", fill="x", pady=(4, 0))
+        self.star_status_var = tk.StringVar(value="项目 Star：尚未获取")
+        tools_var_label(upd, self.star_status_var).pack(anchor="w", fill="x", pady=(2, 0))
         urow = ttk.Frame(upd)
         urow.pack(fill="x", pady=(6, 0))
         ttk.Button(
@@ -936,7 +941,7 @@ class App:
         self.update_link_btn.pack(side="left", padx=(6, 0))
         tools_wrap(
             upd,
-            "从 GitHub Releases 获取最新版本，无需自建服务器；取消上方勾选即可关闭自动检测。",
+            "从 GitHub Releases 获取最新版本，并显示本项目 Star 数，无需自建服务器；取消上方勾选即可关闭自动更新检测。",
             foreground="#777777",
         ).pack(anchor="w", fill="x", pady=(4, 0))
 
@@ -1063,6 +1068,7 @@ class App:
                 "logout：退出登录\n"
                 "nat：NAT 类型检测\n"
                 "update：检查 GitHub 更新\n"
+                "stars：刷新 GitHub Star 数\n"
                 "about：打开关于窗口\n"
                 "guide：打开使用引导\n"
                 "tools：展开或收起工具面板\n"
@@ -1097,6 +1103,8 @@ class App:
             self._start_nat_check()
         elif cmd == "update":
             self._check_updates(manual=True)
+        elif cmd == "stars":
+            self._check_stars()
         elif cmd == "about":
             self._show_about()
         elif cmd == "guide":
@@ -1189,6 +1197,44 @@ class App:
             self._append_log("GitHub 自动更新检测已关闭")
             self._console_write("GitHub 自动更新检测已关闭")
 
+    def _check_stars(self):
+        if self._star_check_running:
+            return
+        self._star_check_running = True
+        self.star_status_var.set("项目 Star：正在获取...")
+
+        def worker():
+            try:
+                request = urllib.request.Request(
+                    GITHUB_REPO_API,
+                    headers={
+                        "User-Agent": "%s/%s" % (APP_NAME, APP_VERSION),
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+                with urllib.request.urlopen(request, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                count = int(data.get("stargazers_count"))
+                if count < 0:
+                    count = 0
+                payload = {"ok": True, "stars": count}
+            except Exception as exc:
+                payload = {"ok": False, "error": str(exc)[:300]}
+            self.ui_q.put(("star_result", payload))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_star_result(self, payload):
+        self._star_check_running = False
+        if payload.get("ok"):
+            count = int(payload.get("stars", 0))
+            self.star_status_var.set("项目 Star：%s" % format(count, ","))
+        else:
+            text = "获取失败"
+            self.star_status_var.set("项目 Star：%s" % text)
+            self._append_log("获取 GitHub Star 数失败：%s" % payload.get("error", "未知错误"))
+
     def _check_updates(self, manual=True):
         if self._update_check_running:
             if manual:
@@ -1198,6 +1244,7 @@ class App:
         self.update_status_var.set("正在检测 GitHub 更新...")
         if manual:
             self._console_write("开始检测 GitHub 更新...")
+            self._check_stars()
 
         def worker():
             try:
@@ -1317,7 +1364,7 @@ class App:
         wrap = max(220, w - 48)
         body = (
             "功能：校园网自动登录、退出登录、密码本、首次使用引导、系统托盘常驻、"
-            "登录后自动退出、命令行控制台、NAT 简测、GitHub 更新检测。\n"
+            "登录后自动退出、命令行控制台、NAT 简测、GitHub 更新与 Star 检测。\n"
             "账号密码使用 Windows DPAPI 加密保存在本机；更新检测使用 GitHub 公开 Releases，无需自建服务器。\n"
             "开源仓库：https://github.com/s4Tfff/schoolwifilogin\n"
             "许可证：MIT\n"
@@ -1491,6 +1538,8 @@ class App:
                     self._on_nat_result(payload)
                 elif kind == "update_result":
                     self._on_update_result(payload)
+                elif kind == "star_result":
+                    self._on_star_result(payload)
                 elif kind == "tray":
                     self._on_tray_action(payload)
         except queue.Empty:
